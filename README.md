@@ -232,7 +232,9 @@ QEMU 系统测试使用 `--arch riscv64,aarch64` 选择架构。
 
 `--static` 可与 `--enable-gdb` 同用，但要求 host 提供 `libgmp.a`/`libmpfr.a`（gdb 14+ 依赖 GMP/MPFR）：
 DEB 系由 `install-prerequisites.sh` 安装的 `libgmp-dev`/`libmpfr-dev` 本身就含静态库，
-RPM 系可能需额外安装 `gmp-static`/`mpfr-static`；缺失时构建会直接报错而不是静默降级。
+RPM 系可能需额外安装 `gmp-static`/`mpfr-static`；交叉 GCC 入口在缺失时直接报错。
+`build-native-gcc.sh` 将 GDB 独立作为可选组件：依赖不足、源码获取或构建失败时警告并跳过，
+保留已生成的 GDB 日志并继续构建 GCC；binutils/GCC 自身失败仍返回错误。
 静态 gdb 会关闭 python/TUI/gdbserver 以保证全静态链接。
 
 发行版不提供静态库时，可用 `./install-flex-bison.sh --with-gmp-mpfr` 从源码编译到 `~/.local`，

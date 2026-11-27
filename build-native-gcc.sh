@@ -62,7 +62,8 @@ usage() {
 构建后处理选项:
   --enable-sanitizer / --disable-sanitizer 是否构建 GCC sanitizer 运行库 (默认开启)
   --enable-gdb / --disable-gdb 是否编译 gdb (默认: $ENABLE_GDB)
-                 binutils 为 git 源时随 binutils 一起编译；为 release 源码包时单独下载 gdb 编译
+                 独立构建；binutils 为 git 源时复用同一源码树，否则单独获取 gdb
+                 GDB 依赖不足或构建失败时仅警告，继续构建 GCC，详情保留在日志中
   --static         静态链接工具链自身的可执行文件 (gcc/as/ld/gdb 等)，
                    产物不依赖 host 的 libc/libstdc++，可随意拷贝到同架构机器执行。
                    需要 host 提供 libc.a 等静态库 (如 glibc-static / libc6-dev)。
@@ -71,7 +72,7 @@ usage() {
                       -fuse-linker-plugin 报错；-flto 改走 lto-wrapper 路径，
                       已验证 (含静态库归档) 链接结果正常。
                    2) cc1 的插件支持被关闭，-fplugin 不可用。
-                   与 --enable-gdb 同用时: 需要 host 提供 libgmp.a/libmpfr.a (缺失则报错)，
+                   与 --enable-gdb 同用时: 需要 host 提供 libgmp.a/libmpfr.a (缺失则警告并跳过 gdb)，
                    并关闭 gdb 的 TUI/python/gdbserver 以保证全静态链接。
                    构建/日志/安装目录会自动追加 -static 后缀，与动态构建互不干扰。
   --fresh          构建前删除已有的 build/log/install 目录
@@ -173,12 +174,11 @@ if [[ "$STATIC_BUILD" == true ]]; then
     binutils_make_args=("LDFLAGS=-all-static")
 
     # gdb 专属的静态开关 (关闭依赖动态加载的 python/TUI/gdbserver)，
-    # 随 binutils 树编译时也需要传入。gdb 14+ 依赖的 GMP/MPFR 静态库须由 host 提供。
+    # gdb 14+ 依赖的 GMP/MPFR 静态库须由 host 提供，在可选 GDB 构建时检查。
     gdb_only_static_args=(--with-static-standard-libraries
                           --without-python --disable-tui --disable-gdbserver)
     gdb_static_args+=(--disable-shared --disable-gprofng "${gdb_only_static_args[@]}")
     gdb_make_args=("LDFLAGS=-all-static")
-    [[ "$ENABLE_GDB" == true ]] && require_static_gdb_libs
 
     gcc_static_args+=(--disable-plugin)
     gcc_configure_env=(env "LDFLAGS=-static")
@@ -243,25 +243,15 @@ ensure_gcc_prerequisites() {
     fi
 }
 
-# 根据 --enable-gdb/--disable-gdb 决定 gdb 的编译方式:
-# - binutils 为 git 源 (binutils-gdb.git) 时, gdb 随 binutils 一起编译;
-# - binutils 为 release 源码包 (不含 gdb) 时, 单独下载 gdb 源码包并独立编译。
-binutils_gdb_args=()
-BUILD_GDB_SEPARATE=false
-if [[ "$BINUTILS_VER" == git* ]]; then
-    if [[ "$ENABLE_GDB" == true ]]; then
-        binutils_gdb_args+=(--enable-gdb "${gdb_only_static_args[@]}")
-    else
-        binutils_gdb_args+=(--disable-gdb --disable-sim)
-    fi
-elif [[ "$ENABLE_GDB" == true ]]; then
-    BUILD_GDB_SEPARATE=true
-    if [[ "$GDB_VER" == git* ]]; then
+# GDB 始终独立构建，避免可选组件的依赖问题中断 binutils。
+if [[ "$ENABLE_GDB" == true ]]; then
+    if [[ "$BINUTILS_VER" == git* ]]; then
+        SRC_DIR_GDB="$SRC_DIR_BINUTILS"
+    elif [[ "$GDB_VER" == git* ]]; then
         SRC_DIR_GDB="$SRC_DIR/binutils-gdb"
     else
         SRC_DIR_GDB="$SRC_DIR/gdb-${GDB_VER}"
     fi
-    info "binutils 为 release 源码包(不含 gdb)，将单独下载并编译 gdb ${GDB_VER}"
 fi
 
 step "下载源代码"
@@ -269,9 +259,6 @@ dl_files=()
 
 fetch_source "$BINUTILS_VER" "$SRC_DIR_BINUTILS" "https://${MIRROR}/git/binutils-gdb.git" "https://${MIRROR}/gnu/binutils/binutils-${BINUTILS_VER}.tar.xz"
 fetch_source "$GCC_VER" "$SRC_DIR_GCC" "https://${MIRROR}/git/gcc.git" "https://${MIRROR}/gnu/gcc/gcc-${GCC_VER}/gcc-${GCC_VER}.tar.xz"
-if [[ "$BUILD_GDB_SEPARATE" == true ]]; then
-    fetch_source "$GDB_VER" "$SRC_DIR_GDB" "https://${MIRROR}/git/binutils-gdb.git" "https://${MIRROR}/gnu/gdb/gdb-${GDB_VER}.tar.xz"
-fi
 
 download_dl_files "$DOWNLOAD_DIR"
 
@@ -295,7 +282,7 @@ build_step "configure" "${LOG_DIR_BINUTILS}" \
     --disable-nls \
     --disable-werror \
     "${binutils_static_args[@]}" \
-    "${binutils_gdb_args[@]}"
+    --disable-gdb --disable-sim
 
 # 静态构建时先跑完子目录 configure (不带 -all-static, 否则 gcc 无法识别该选项)
 if [[ "$STATIC_BUILD" == true ]]; then
@@ -309,28 +296,44 @@ build_step "build" "${LOG_DIR_BINUTILS}" \
 build_step "install" "${LOG_DIR_BINUTILS}" \
     make install-strip "${binutils_make_args[@]}"
 
-# 使用 release 源码包时单独编译 gdb (git 源已随 binutils 编译)
-if [[ "$BUILD_GDB_SEPARATE" == true ]]; then
+# 只在 GDB 子进程内将失败降为警告，binutils/GCC 仍按正常错误处理。
+if [[ "$ENABLE_GDB" == true ]]; then
     step "=== 构建 GDB (独立) ==="
-    mkdir -p "$BUILD_DIR_GDB"
-    cd "$BUILD_DIR_GDB" || error "无法进入构建目录"
-    build_step "configure" "${LOG_DIR_GDB}" \
-        "$SRC_DIR_GDB/configure" \
-        --prefix="$INSTALL_DIR" \
-        --disable-multilib \
-        --disable-nls \
-        --disable-werror \
-        --disable-sim \
-        "${gdb_static_args[@]}"
-    # 仅构建/安装 gdb 组件, 避免覆盖 binutils 已安装的 bfd/opcodes 等
-    if [[ "$STATIC_BUILD" == true ]]; then
-        build_step "configure-host" "${LOG_DIR_GDB}" \
-            make -j${JOBS} configure-host
+    if (
+        error() { warn "$@"; exit 1; }
+        if [[ "$STATIC_BUILD" == true ]]; then
+            require_static_gdb_libs
+        fi
+        if [[ "$BINUTILS_VER" != git* ]]; then
+            dl_files=()
+            fetch_source "$GDB_VER" "$SRC_DIR_GDB" "https://${MIRROR}/git/binutils-gdb.git" "https://${MIRROR}/gnu/gdb/gdb-${GDB_VER}.tar.xz" || exit 1
+            download_dl_files "$DOWNLOAD_DIR" || exit 1
+            extract_dl_files "$DOWNLOAD_DIR" "$SRC_DIR" || exit 1
+        fi
+        mkdir -p "$BUILD_DIR_GDB" || error "无法创建 GDB 构建目录"
+        cd "$BUILD_DIR_GDB" || error "无法进入构建目录"
+        build_step "configure" "${LOG_DIR_GDB}" \
+            "$SRC_DIR_GDB/configure" \
+            --prefix="$INSTALL_DIR" \
+            --disable-multilib \
+            --disable-nls \
+            --disable-werror \
+            --disable-sim \
+            "${gdb_static_args[@]}"
+        # 仅构建/安装 gdb 组件, 避免覆盖 binutils 已安装的 bfd/opcodes 等
+        if [[ "$STATIC_BUILD" == true ]]; then
+            build_step "configure-host" "${LOG_DIR_GDB}" \
+                make -j${JOBS} configure-host
+        fi
+        build_step "build" "${LOG_DIR_GDB}" \
+            make -j${JOBS} all-gdb "${gdb_make_args[@]}"
+        build_step "install" "${LOG_DIR_GDB}" \
+            make install-gdb "${gdb_make_args[@]}"
+    ); then
+        ok "GDB 构建完成"
+    else
+        warn "GDB 未构建完成，已跳过，继续构建 GCC (构建日志: $LOG_DIR_GDB)"
     fi
-    build_step "build" "${LOG_DIR_GDB}" \
-        make -j${JOBS} all-gdb "${gdb_make_args[@]}"
-    build_step "install" "${LOG_DIR_GDB}" \
-        make install-gdb "${gdb_make_args[@]}"
 fi
 
 # 准备 GCC 源码并下载依赖库
