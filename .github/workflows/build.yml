@@ -42,15 +42,12 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v5
 
-      # 优先用上游最新版; 取不到则回落到 versions.env 的固定版本。
-      # 关键是无论走哪条路都如实输出"实际使用的版本"与来源: 之前这里是
-      #   eval "$(./get-latest-versions.sh --shell)"
-      # 命令替换会吞掉脚本的非零退出码, 于是取值失败时静默写出空值 ——
-      # job 全绿、工具链其实按 versions.env 编出来了, 但 release 版本栏是空的。
+      # 所需组件全部查询成功时使用最新版；任一失败则整组使用 versions.env 的固定版本。
       - name: Resolve component versions
         id: versions
         run: |
-          if out=$(./get-latest-versions.sh --shell 2>fetch.err); then
+          # 先保存查询输出，仅在返回值为零时加载。
+          if out=$(./get-latest-versions.sh --only linux,gcc,binutils,glibc,musl --shell 2>fetch.err); then
             eval "$out"
             VERSION_SOURCE=latest
             echo "::notice::已取到上游最新版本"
@@ -60,7 +57,8 @@ jobs:
             echo "::group::get-latest-versions.sh 的错误输出"
             cat fetch.err || true
             echo "::endgroup::"
-            # versions.env 用 ${VAR:-默认} 写法, 此处变量均未设置, source 即得固定版本
+            # 忽略部分查询结果，并清除继承的版本变量，确保整组回落到文件中的固定值。
+            unset GCC_VER BINUTILS_VER GLIBC_VER MUSL_VER LINUX_VER
             . ./versions.env
           fi
 

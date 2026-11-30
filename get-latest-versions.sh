@@ -1,173 +1,194 @@
 #!/usr/bin/env bash
-# Fetch the latest release versions of toolchain components.
-# Supports: Linux kernel, GCC, binutils, glibc, musl
-# Compatible with both Linux and macOS.
-
+# 查询工具链、C 库及配套工具的最新稳定版本，兼容 Linux 和 macOS。
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "$SCRIPT_DIR/lib.sh"
 
-if ! command -v python3 &>/dev/null; then
-    echo "Error: python3 is required but not installed" >&2
-    exit 1
-fi
-
-# Mirror / upstream URLs (MIRROR 默认值由 lib.sh 提供)
+# MIRROR 默认值由 lib.sh 提供。
 GNU_MIRROR="https://${MIRROR}/gnu"
 KERNEL_API="https://www.kernel.org/releases.json"
 MUSL_TAGS="https://git.musl-libc.org/cgit/musl/refs/tags"
-
-# Timeout for HTTP requests (seconds)
+LLVM_API="https://api.github.com/repos/llvm/llvm-project/releases/latest"
 CURL_TIMEOUT=15
+
+COMPONENTS=(linux gcc binutils glibc musl gdb newlib llvm busybox qemu)
+declare -A VERSION_VARS=(
+    [linux]=LINUX_VER [gcc]=GCC_VER [binutils]=BINUTILS_VER
+    [glibc]=GLIBC_VER [musl]=MUSL_VER [gdb]=GDB_VER
+    [newlib]=NEWLIB_VER [llvm]=LLVM_VER [busybox]=BUSYBOX_VER [qemu]=QEMU_REF
+)
 
 usage() {
     cat <<EOF
-Usage: $(basename "$0") [options]
+用法: $(basename "$0") [选项]
 
-Fetch the latest release versions of Linux kernel, GCC, binutils, glibc, and musl.
+查询最新稳定发布版，支持组件: ${COMPONENTS[*]}
 
-Options:
-  --json          Output in JSON format
-  --shell         Output as shell variable assignments (can be used with eval)
-  -h, --help      Show this help message
+  --only LIST     仅查询指定组件，支持逗号分隔和重复选项 (默认: 全部)
+  --json          输出 JSON，仅包含查询成功的组件
+  --shell         输出 export 赋值，仅包含查询成功的变量
+  -h, --help      显示帮助
 
-Examples:
-  $(basename "$0")                        # 表格形式显示最新版本
-  $(basename "$0") --json                 # JSON 格式输出
-  eval "\$(./$(basename "$0") --shell)"       # 将最新版本导入当前 shell 环境
+任一组件查询失败时返回非零，成功结果仍输出到 stdout，失败信息输出到 stderr。
+QEMU 使用 QEMU_REF 输出带 v 前缀的 Git 标签，其余组件使用 *_VER。
+
+示例:
+  $(basename "$0")
+  $(basename "$0") --json
+  $(basename "$0") --only gdb,llvm --shell
 EOF
     exit 0
 }
 
 OUTPUT_FORMAT="table"
-
+selected_components=()
+declare -A selected=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --json)   OUTPUT_FORMAT="json"; shift;;
-        --shell)  OUTPUT_FORMAT="shell"; shift;;
+        --only)
+            require_option_value "$@"
+            [[ -n "$2" && "$2" != ,* && "$2" != *, && "$2" != *,,* ]] \
+                || error "--only 的组件列表不能为空或包含空项"
+            IFS=',' read -ra names <<< "$2"
+            for component in "${names[@]}"; do
+                [[ "$component" =~ ^[a-z][a-z0-9-]*$ ]] && [[ -n "${VERSION_VARS[$component]:-}" ]] \
+                    || error "未知组件: $component"
+                if [[ -z "${selected[$component]:-}" ]]; then
+                    selected_components+=("$component")
+                    selected[$component]=true
+                fi
+            done
+            shift 2;;
+        --json) OUTPUT_FORMAT="json"; shift;;
+        --shell) OUTPUT_FORMAT="shell"; shift;;
         -h|--help) usage;;
         *) error "未知选项: $1";;
     esac
 done
+[[ ${#selected_components[@]} -gt 0 ]] || selected_components=("${COMPONENTS[@]}")
+command -v python3 >/dev/null 2>&1 || error "需要 python3，但当前环境未安装"
 
-# Fetch page content from a URL with timeout
+# 获取页面内容，失败时由组件查询统一报告。
 fetch_page() {
-    local url="$1"
-    local content
-    if command -v curl > /dev/null; then
+    local url="$1" content
+    if command -v curl >/dev/null 2>&1; then
         content=$(curl -fsSL --max-time "$CURL_TIMEOUT" "$url" 2>/dev/null) || return 1
-    elif command -v wget > /dev/null; then
+    elif command -v wget >/dev/null 2>&1; then
         content=$(wget -qO- --timeout="$CURL_TIMEOUT" "$url" 2>/dev/null) || return 1
     else
-        echo "Error: neither curl nor wget is installed" >&2
         return 1
     fi
-    echo "$content"
+    printf '%s\n' "$content"
 }
 
-# Cross-platform version extraction (macOS grep lacks -P)
-# Uses python3 regex, available on both macOS and Linux
+# 正则作为参数传给 Python，避免依赖 macOS grep 不支持的 -P。
 extract_versions() {
-    local pattern="$1"
-    python3 -c "
+    python3 -c '
 import re, sys
-for line in sys.stdin:
-    for match in re.findall(r'$pattern', line):
-        print(match)
-" 2>/dev/null
+for version in re.findall(sys.argv[1], sys.stdin.read()):
+    print(version)
+' "$1" 2>/dev/null
 }
 
-# Get the latest stable Linux kernel version (skip RC releases)
+get_latest_matching() {
+    local page
+    page=$(fetch_page "$1") || return 1
+    printf '%s\n' "$page" | extract_versions "$2" | sort -V | tail -1
+}
+
 get_linux_version() {
     local page
-    page=$(fetch_page "$KERNEL_API") || { echo "FETCH_FAILED"; return 1; }
-
-    echo "$page" | python3 -c "
-import json, sys
-data = json.load(sys.stdin)
-for release in data['releases']:
-    version = release['version']
-    moniker = release['moniker']
-    if 'rc' not in version and moniker in ('stable', 'longterm'):
+    page=$(fetch_page "$KERNEL_API") || return 1
+    printf '%s\n' "$page" | python3 -c '
+import json, re, sys
+for release in json.load(sys.stdin)["releases"]:
+    version = release["version"]
+    if release["moniker"] in ("stable", "longterm") and re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version):
         print(version)
         break
-" 2>/dev/null || echo "PARSE_FAILED"
+' 2>/dev/null
 }
 
-# Get the latest version from a GNU mirror
-# GCC uses directory links (gcc-X.Y.Z/), others use tarball links
 get_gnu_latest() {
     local component="$1"
-    local page
-    page=$(fetch_page "${GNU_MIRROR}/${component}/") || { echo "FETCH_FAILED"; return 1; }
-
-    if [[ "$component" == "gcc" ]]; then
-        echo "$page" | extract_versions 'gcc-([0-9]+\.[0-9]+\.[0-9]+)' | sort -V | tail -1
+    if [[ "$component" == gcc ]]; then
+        get_latest_matching "$GNU_MIRROR/gcc/" 'gcc-([0-9]+\.[0-9]+\.[0-9]+)/'
     else
-        echo "$page" | extract_versions "${component}-([0-9]+\.[0-9]+[0-9.]*)\.tar" | sort -V | tail -1
+        get_latest_matching "$GNU_MIRROR/$component/" "$component-([0-9]+(?:\\.[0-9]+)+)\\.tar\\.(?:gz|bz2|xz)"
     fi
 }
 
-# Get the latest musl version from git tags
-get_musl_version() {
+get_llvm_version() {
     local page
-    page=$(fetch_page "$MUSL_TAGS") || { echo "FETCH_FAILED"; return 1; }
-    echo "$page" | extract_versions 'v([0-9]+\.[0-9]+\.[0-9]+)' | sort -V | tail -1
+    page=$(fetch_page "$LLVM_API") || return 1
+    printf '%s\n' "$page" | python3 -c '
+import json, re, sys
+release = json.load(sys.stdin)
+if not release.get("draft", True) and not release.get("prerelease", True):
+    match = re.fullmatch(r"llvmorg-([0-9]+\.[0-9]+\.[0-9]+)", release.get("tag_name", ""))
+    if match:
+        print(match.group(1))
+' 2>/dev/null
 }
 
-# Fetch all versions (exit on failure)
+get_component_version() {
+    case "$1" in
+        linux) get_linux_version;;
+        gcc|binutils|glibc|gdb) get_gnu_latest "$1";;
+        musl) get_latest_matching "$MUSL_TAGS" 'v([0-9]+\.[0-9]+\.[0-9]+)(?![0-9A-Za-z.+_-])';;
+        newlib) get_latest_matching 'https://sourceware.org/pub/newlib/' 'newlib-([0-9]+(?:\.[0-9]+)+)\.tar\.gz';;
+        llvm) get_llvm_version;;
+        busybox) get_latest_matching 'https://busybox.net/downloads/' 'busybox-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.bz2';;
+        qemu) get_latest_matching 'https://download.qemu.org/' 'qemu-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.(?:xz|bz2|gz)';;
+    esac
+}
+
+# 结果独立于 lib.sh 加载的默认值，查询失败时不冒充固定版本或旧环境变量。
 fetch_failed=false
-
-LINUX_VER=$(get_linux_version) || fetch_failed=true
-GCC_VER=$(get_gnu_latest "gcc") || fetch_failed=true
-BINUTILS_VER=$(get_gnu_latest "binutils") || fetch_failed=true
-GLIBC_VER=$(get_gnu_latest "glibc") || fetch_failed=true
-MUSL_VER=$(get_musl_version) || fetch_failed=true
-
-for var in LINUX_VER GCC_VER BINUTILS_VER GLIBC_VER MUSL_VER; do
-    val="${!var}"
-    if [[ -z "$val" || "$val" == *"FAILED"* ]]; then
-        echo "Error: failed to fetch $var (got: '$val')" >&2
+successful_components=()
+declare -A versions=()
+for component in "${selected_components[@]}"; do
+    if version=$(get_component_version "$component") && [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+        [[ "$component" != qemu ]] || version="v$version"
+        versions[$component]="$version"
+        successful_components+=("$component")
+    else
+        warn "获取 $component 最新稳定版本失败"
         fetch_failed=true
     fi
 done
 
-if [[ "$fetch_failed" == true ]]; then
-    echo "Error: one or more version fetches failed" >&2
-    exit 1
-fi
-
-# Output results
 case "$OUTPUT_FORMAT" in
     table)
-        echo ""
         echo "┌────────────────┬────────────────┐"
         echo "│ Component      │ Latest Version │"
         echo "├────────────────┼────────────────┤"
-        printf "│ %-14s │ %-14s │\n" "Linux kernel" "$LINUX_VER"
-        printf "│ %-14s │ %-14s │\n" "GCC" "$GCC_VER"
-        printf "│ %-14s │ %-14s │\n" "binutils" "$BINUTILS_VER"
-        printf "│ %-14s │ %-14s │\n" "glibc" "$GLIBC_VER"
-        printf "│ %-14s │ %-14s │\n" "musl" "$MUSL_VER"
+        for component in "${successful_components[@]}"; do
+            case "$component" in
+                linux) label="Linux kernel";;
+                gcc|gdb|llvm|qemu) label="${component^^}";;
+                busybox) label="BusyBox";;
+                *) label="$component";;
+            esac
+            printf "│ %-14s │ %-14s │\n" "$label" "${versions[$component]}"
+        done
         echo "└────────────────┴────────────────┘"
         ;;
     json)
-        cat <<EOF
-{
-  "linux": "$LINUX_VER",
-  "gcc": "$GCC_VER",
-  "binutils": "$BINUTILS_VER",
-  "glibc": "$GLIBC_VER",
-  "musl": "$MUSL_VER"
-}
-EOF
+        json_args=()
+        for component in "${successful_components[@]}"; do
+            json_args+=("$component" "${versions[$component]}")
+        done
+        python3 -c 'import json, sys; print(json.dumps(dict(zip(sys.argv[1::2], sys.argv[2::2])), indent=2))' "${json_args[@]}"
         ;;
     shell)
-        echo "export LINUX_VER=\"$LINUX_VER\""
-        echo "export GCC_VER=\"$GCC_VER\""
-        echo "export BINUTILS_VER=\"$BINUTILS_VER\""
-        echo "export GLIBC_VER=\"$GLIBC_VER\""
-        echo "export MUSL_VER=\"$MUSL_VER\""
+        for component in "${successful_components[@]}"; do
+            printf 'export %s="%s"\n' "${VERSION_VARS[$component]}" "${versions[$component]}"
+        done
         ;;
 esac
+
+if [[ "$fetch_failed" == true ]]; then
+    exit 1
+fi
