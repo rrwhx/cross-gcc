@@ -305,6 +305,7 @@ fi
 BUILD_DIR_BINUTILS="$BUILD_DIR/build-binutils"
 BUILD_DIR_GCC_INITIAL="$BUILD_DIR/build-gcc-initial"
 BUILD_DIR_GCC_FINAL="$BUILD_DIR/build-gcc-final"
+BUILD_DIR_LINUX_HEADERS="$BUILD_DIR/build-linux-headers"
 BUILD_DIR_GLIBC="$BUILD_DIR/build-glibc"
 BUILD_DIR_MUSL="$BUILD_DIR/build-musl"
 
@@ -418,9 +419,10 @@ build_step "install" "${LOG_DIR_GCC_INITIAL}" \
 
 # 准备Linux头文件
 step "=== 准备Linux头文件 ==="
-cd "$SRC_DIR_LINUX" || error "无法进入Linux源码目录"
+mkdir -p "$BUILD_DIR_LINUX_HEADERS"
 build_step "headers" "${LOG_DIR_GLIBC}" \
-    make HOSTCC="$HOSTCC" HOSTCXX="$HOSTCXX" \
+    make -C "$SRC_DIR_LINUX" O="$BUILD_DIR_LINUX_HEADERS" \
+    HOSTCC="$HOSTCC" HOSTCXX="$HOSTCXX" \
     ARCH="${CROSS_KERNEL_NAME}" INSTALL_HDR_PATH="${INSTALL_DIR}/${TARGET}/usr" headers_install
 
 # 构建 C 库（glibc 或 musl）

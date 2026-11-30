@@ -195,9 +195,6 @@ assert_safe_to_delete "$BUILD_DIR"
 rm -rf "$BUILD_DIR" && mkdir -p "$BUILD_DIR"
 
 info "工作目录: $SRC_DIR"
-info "清理源码树 (mrproper)"
-build_step "kernel_mrproper" "$LOG_DIR" \
-    make -C "$SRC_DIR" ARCH="$KERNEL_ARCH" mrproper
 
 if [[ -n "$DEFCONFIG" ]]; then
     # 自定义 config: 复制为 .config 后用 olddefconfig 补齐缺省项 (不改动内核源码树)
@@ -239,7 +236,7 @@ step "=== 编译内核 ==="
 info "工作目录: $BUILD_DIR"
 info "make -j${JOBS} ARCH=$KERNEL_ARCH CROSS_COMPILE=$CROSS_COMPILE"
 build_step "kernel_build" "$LOG_DIR" \
-    make -C "$BUILD_DIR" -j"${JOBS}" \
+    make -C "$SRC_DIR" O="$BUILD_DIR" -j"${JOBS}" \
     ARCH="$KERNEL_ARCH" CROSS_COMPILE="$CROSS_COMPILE"
 
 # ---------------------------------------------------------------------------
@@ -249,7 +246,7 @@ step "=== 安装模块 ==="
 if grep -q '^CONFIG_MODULES=y' "$BUILD_DIR/.config"; then
     info "安装模块到: $OUTPUT_DIR"
     build_step "kernel_modules_install" "$LOG_DIR" \
-        make -C "$BUILD_DIR" modules_install \
+        make -C "$SRC_DIR" O="$BUILD_DIR" modules_install \
         ARCH="$KERNEL_ARCH" CROSS_COMPILE="$CROSS_COMPILE" \
         INSTALL_MOD_PATH="$OUTPUT_DIR"
 else
