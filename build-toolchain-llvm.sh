@@ -158,7 +158,7 @@ else
         git_clone "https://${MIRROR}/git/llvm-project.git" "$SRC_DIR" 1 "$_GIT_REF"
     else
         LLVM_TAR="llvm-project-${LLVM_VER}.src.tar.xz"
-        LLVM_URL="https://github.com/llvm/llvm-project/releases/download/llvmorg-${LLVM_VER}/${LLVM_TAR}"
+        LLVM_URL="https://mirrors.nju.edu.cn/macports/distfiles/llvm/${LLVM_TAR}"
         download "$LLVM_URL" "$DOWNLOAD_DIR/$LLVM_TAR"
 
         SRC_DIR="$DOWNLOAD_DIR/llvm-project-${LLVM_VER}.src"
