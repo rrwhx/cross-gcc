@@ -77,11 +77,17 @@ jobs:
             --arch ${{ matrix.arch }} --coremark \
             --cross-compile ./cross-${{ matrix.target }}/bin/${{ matrix.target }}-
 
-      - name: Save BusyBox binary and clean
+      - name: Stage initramfs and programs
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          cp build-busybox-${{ matrix.arch }}/busybox busybox-${{ matrix.arch }}
-          # coremark-${{ matrix.arch }} 已由脚本输出到工作目录, 无需复制
-          rm -rf build-busybox-${{ matrix.arch }} logs-busybox-${{ matrix.arch }}
+          bundle="${ARCH}-boot"
+          mkdir -p "$bundle"
+          cp -p "build-busybox-$ARCH/busybox" "$bundle/busybox"
+          cp -p "coremark-$ARCH" "$bundle/coremark"
+          cp "initrd-$ARCH.cpio" "$bundle/initrd.cpio"
+          source ./lib.sh
+          clean_build_dir "build-busybox-$ARCH" "logs-busybox-$ARCH" true
 
       - name: Build Linux Kernel
         run: |
@@ -91,45 +97,30 @@ jobs:
             --linux-ver "$LINUX_VER" \
             --clean
 
-      - name: List build artifacts
+      - name: Package boot bundle
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          echo "=== BusyBox binary ==="
-          ls -lh busybox-${{ matrix.arch }}
-          file busybox-${{ matrix.arch }}
-          echo "=== BusyBox initramfs ==="
-          ls -lh initrd-${{ matrix.arch }}.cpio
-          echo "=== CoreMark binary ==="
-          ls -lh coremark-${{ matrix.arch }}
-          file coremark-${{ matrix.arch }}
-          echo "=== Kernel images ==="
-          ls -lh kernel-${{ matrix.arch }}/
+          bundle="${ARCH}-boot"
+          kernel="kernel-$ARCH"
+          cp "$kernel/"{vmlinux,config,System.map} "$bundle/"
+          for img in Image Image.gz bzImage zImage; do
+            if [ -f "$kernel/$img" ]; then
+              cp "$kernel/$img" "$bundle/"
+            fi
+          done
+          for program in busybox coremark; do
+            [ -x "$bundle/$program" ] || { echo "::error::$bundle/$program 缺少可执行权限"; exit 1; }
+          done
+          tar -czf "$bundle.tar.gz" "$bundle"
+          ls -lh "$bundle.tar.gz"
 
-      - name: Upload BusyBox binary
+      - name: Upload boot bundle
         uses: actions/upload-artifact@v7
         with:
-          name: busybox-${{ matrix.arch }}
-          path: busybox-${{ matrix.arch }}
-          retention-days: 7
-
-      - name: Upload BusyBox initramfs
-        uses: actions/upload-artifact@v7
-        with:
-          name: initrd-${{ matrix.arch }}
-          path: initrd-${{ matrix.arch }}.cpio
-          retention-days: 7
-
-      - name: Upload CoreMark binary
-        uses: actions/upload-artifact@v7
-        with:
-          name: coremark-${{ matrix.arch }}
-          path: coremark-${{ matrix.arch }}
-          retention-days: 7
-
-      - name: Upload Kernel images
-        uses: actions/upload-artifact@v7
-        with:
-          name: kernel-${{ matrix.arch }}
-          path: kernel-${{ matrix.arch }}/
+          path: ${{ matrix.arch }}-boot.tar.gz
+          archive: false
+          if-no-files-found: error
           retention-days: 7
 
       - name: Save version info (once)
@@ -159,10 +150,11 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts/
+          merge-multiple: true
 
       - name: Load versions
         run: |
-          f=artifacts/versions/versions.txt
+          f=artifacts/versions.txt
           # 缺文件就失败, 不再填 unknown: 静默的 unknown 会让"版本没传过来"
           # 一路混进 release 说明而无人察觉
           [ -f "$f" ] || { echo "::error::缺少 $f, 无法确定构建使用的版本"; exit 1; }
@@ -174,6 +166,7 @@ jobs:
       - name: Prepare release files
         run: |
           mkdir -p release
+          cp artifacts/*-boot.tar.gz release/
           # 版本说明文件（一并纳入 SHA256SUMS）
           {
             echo "Linux kernel : ${KERNEL_VER:-unknown} (最新稳定发布版)"
@@ -181,57 +174,7 @@ jobs:
             echo "CoreMark     : master (git 最新)"
             echo "Built (UTC)  : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } > release/VERSIONS.txt
-          ARCHES="riscv64 aarch64 x86_64 loongarch64"
-          KIMGS="vmlinux Image Image.gz bzImage zImage config System.map"
-          for arch in $ARCHES; do
-            bundle="${arch}-boot"
-            mkdir -p "$bundle"
-            # BusyBox 二进制 -> <arch>-busybox（统一为“架构在前”）
-            bb="artifacts/busybox-$arch/busybox-$arch"
-            if [ -f "$bb" ]; then
-              cp "$bb" "release/${arch}-busybox"
-              cp "$bb" "$bundle/busybox"
-            fi
-            # initramfs -> <arch>-initrd.cpio
-            ini="artifacts/initrd-$arch/initrd-$arch.cpio"
-            if [ -f "$ini" ]; then
-              cp "$ini" "release/${arch}-initrd.cpio"
-              cp "$ini" "$bundle/initrd.cpio"
-            fi
-            # CoreMark 二进制 -> <arch>-coremark
-            cm="artifacts/coremark-$arch/coremark-$arch"
-            if [ -f "$cm" ]; then
-              cp "$cm" "release/${arch}-coremark"
-              cp "$cm" "$bundle/coremark"
-            fi
-            # 内核产物 (镜像/config/System.map): 仅进整包, 不发分立文件
-            # (vmlinux 未压缩体积大, 且脱离 initrd 单独下载用途有限)
-            kdir="artifacts/kernel-$arch"
-            for img in $KIMGS; do
-              if [ -f "$kdir/$img" ]; then
-                cp "$kdir/$img" "$bundle/$img"
-              fi
-            done
-            # 每架构整包 tar.gz（含同名顶层目录 <arch>-boot/，包内保留原始文件名）
-            if [ -n "$(ls -A "$bundle" 2>/dev/null)" ]; then
-              tar -czf "release/${arch}-boot.tar.gz" "$bundle"
-            fi
-            rm -rf "$bundle"
-            # 内核单独包 <arch>-kernel.tar.gz（镜像 + config + System.map, 不含 initrd/busybox）
-            kpkg="${arch}-kernel"
-            mkdir -p "$kpkg"
-            for img in $KIMGS; do
-              if [ -f "$kdir/$img" ]; then
-                cp "$kdir/$img" "$kpkg/$img"
-              fi
-            done
-            if [ -n "$(ls -A "$kpkg" 2>/dev/null)" ]; then
-              tar -czf "release/${kpkg}.tar.gz" "$kpkg"
-            fi
-            rm -rf "$kpkg"
-          done
-          # 生成所有文件的 SHA256 校验和
-          ( cd release && rm -f SHA256SUMS.txt && sha256sum -- * > SHA256SUMS.txt )
+          ( cd release && sha256sum -- *-boot.tar.gz VERSIONS.txt > SHA256SUMS.txt )
           echo "=== Release files ==="
           ls -lh release/
 
@@ -252,22 +195,19 @@ jobs:
             | BusyBox | `${{ env.BUSYBOX_VER }}` |
             | CoreMark | `master` (git 最新, initrd 内置 /root/coremark) |
 
-            ### 产物说明（内核产物仅随整包发布；busybox/coremark/initrd 另提供分立文件）
+            ### 发布附件
             | 文件 | 说明 |
             |------|------|
-            | `<arch>-boot.tar.gz` | 该架构整包（解压出 `<arch>-boot/` 目录）: 内核镜像 (vmlinux + Image/bzImage) + config + System.map + initrd.cpio + busybox + coremark |
-            | `<arch>-kernel.tar.gz` | 内核单独包（解压出 `<arch>-kernel/` 目录）: 内核镜像 + config + System.map |
-            | `<arch>-busybox` | BusyBox 静态链接二进制 |
-            | `<arch>-coremark` | CoreMark 静态链接二进制 (git master) |
-            | `<arch>-initrd.cpio` | BusyBox initramfs (cpio 格式, 内置 /root/coremark) |
-            | `SHA256SUMS.txt` | 所有文件的 SHA256 校验和 |
+            | `<arch>-boot.tar.gz` | 每架构一个启动包。解压到 `<arch>-boot/`，包含内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox` 和 `coremark` |
+            | `SHA256SUMS.txt` | 启动包和版本说明的 SHA256 校验和 |
             | `VERSIONS.txt` | 内核、BusyBox 与 CoreMark 版本及构建时间 |
-
-            > 内核镜像、config 与 System.map 仅在 `<arch>-boot.tar.gz` / `<arch>-kernel.tar.gz` 包内提供（包内保留原始文件名）。
 
             ### 支持架构
             riscv64, aarch64, x86_64, loongarch64
-          files: release/*
+          files: |
+            release/*-boot.tar.gz
+            release/VERSIONS.txt
+            release/SHA256SUMS.txt
           overwrite_files: true
           make_latest: false
           prerelease: false
