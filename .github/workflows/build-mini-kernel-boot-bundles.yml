@@ -1,4 +1,4 @@
-name: Build Mini Kernel Images
+name: Build Mini Kernel Boot Bundles
 
 on:
   push:
@@ -11,7 +11,7 @@ on:
       - 'configs/kernel/**'
       - 'build-mini-kernel.sh'
       - 'test/test-qemu-run.sh'
-      - '.github/workflows/build-mini-kernel.yml'
+      - '.github/workflows/build-mini-kernel-boot-bundles.yml'
   pull_request:
     branches: [main, master]
   workflow_dispatch:
@@ -129,43 +129,34 @@ jobs:
           ./test/test-qemu-run.sh --qemu-dir "$(dirname "$QEMU_BIN")" --images-dir ./images \
             --timeout 120 --verbose --strict --arch ${{ matrix.arch }}
 
-      - name: Package bundle (<arch>-boot-min.tar.gz)
+      - name: Package boot-min bundle
+        env:
+          ARCH: ${{ matrix.arch }}
         run: |
-          # 仅发布整包: 包名带 -min 区分, 含同名顶层目录, 包内保留原始文件名
-          top="${{ matrix.arch }}-boot-min"
-          mkdir -p "$top" mini
-          for img in Image Image.gz bzImage vmlinux config System.map; do
-            if [ -f "kernel-min-${{ matrix.arch }}/$img" ]; then
-              cp "kernel-min-${{ matrix.arch }}/$img" "$top/$img"
+          bundle="boot-min-$ARCH"
+          kernel="kernel-min-$ARCH"
+          mkdir -p "$bundle"
+          cp "$kernel/"{vmlinux,config,System.map} "$bundle/"
+          for img in Image Image.gz bzImage; do
+            if [ -f "$kernel/$img" ]; then
+              cp "$kernel/$img" "$bundle/"
             fi
           done
-          cp initrd-${{ matrix.arch }}.cpio "$top/initrd.cpio"
-          cp busybox-${{ matrix.arch }} "$top/busybox"
-          cp coremark-${{ matrix.arch }} "$top/coremark"
-          # CoreMark 同时提供分立文件 <arch>-coremark (随 mini/ 上传并进入 release)
-          cp coremark-${{ matrix.arch }} "mini/${{ matrix.arch }}-coremark"
-          tar -czf "mini/${top}.tar.gz" "$top"
-          rm -rf "$top"
-          # 内核单独包 <arch>-kernel-min.tar.gz（镜像 + config + System.map, 不含 initrd/busybox）
-          ktop="${{ matrix.arch }}-kernel-min"
-          mkdir -p "$ktop"
-          for img in Image Image.gz bzImage vmlinux config System.map; do
-            if [ -f "kernel-min-${{ matrix.arch }}/$img" ]; then
-              cp "kernel-min-${{ matrix.arch }}/$img" "$ktop/$img"
-            fi
+          cp "initrd-$ARCH.cpio" "$bundle/initrd.cpio"
+          cp -p "busybox-$ARCH" "$bundle/busybox"
+          cp -p "coremark-$ARCH" "$bundle/coremark"
+          for program in busybox coremark; do
+            [ -x "$bundle/$program" ] || { echo "::error::$bundle/$program 缺少可执行权限"; exit 1; }
           done
-          tar -czf "mini/${ktop}.tar.gz" "$ktop"
-          rm -rf "$ktop"
-          echo "=== 包内文件 ==="
-          tar -tzf "mini/${{ matrix.arch }}-boot-min.tar.gz"
-          tar -tzf "mini/${{ matrix.arch }}-kernel-min.tar.gz"
-          ls -lh mini/
+          tar -czf "$bundle.tar.gz" "$bundle"
+          ls -lh "$bundle.tar.gz"
 
-      - name: Upload artifacts
+      - name: Upload boot bundle
         uses: actions/upload-artifact@v7
         with:
-          name: mini-kernel-${{ matrix.arch }}
-          path: mini/
+          path: boot-min-${{ matrix.arch }}.tar.gz
+          archive: false
+          if-no-files-found: error
           retention-days: 7
 
       - name: Save version info (once)
@@ -195,10 +186,11 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           path: artifacts/
+          merge-multiple: true
 
       - name: Load versions
         run: |
-          f=artifacts/mini-versions/versions.txt
+          f=artifacts/versions.txt
           # 缺文件就失败, 不再填 unknown: 静默的 unknown 会让"版本没传过来"
           # 一路混进 release 说明而无人察觉
           [ -f "$f" ] || { echo "::error::缺少 $f, 无法确定构建使用的版本"; exit 1; }
@@ -210,15 +202,14 @@ jobs:
       - name: Prepare release files
         run: |
           mkdir -p release
+          cp artifacts/boot-min-*.tar.gz release/
           {
-            echo "Linux kernel : ${KERNEL_VER:-unknown} (最新稳定发布版, qemu-virt 最小配置)"
+            echo "Linux kernel : ${KERNEL_VER:-unknown} (最新稳定发布版，最小内核配置)"
             echo "BusyBox      : ${BUSYBOX_VER:-unknown} (验证用 initramfs)"
             echo "CoreMark     : master (git 最新)"
             echo "Built (UTC)  : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } > release/VERSIONS.txt
-          cp artifacts/mini-kernel-*/* release/
-          # 生成所有文件的 SHA256 校验和
-          ( cd release && rm -f SHA256SUMS.txt && sha256sum -- * > SHA256SUMS.txt )
+          ( cd release && sha256sum -- boot-min-*.tar.gz VERSIONS.txt > SHA256SUMS.txt )
           echo "=== Release files ==="
           ls -lh release/
 
@@ -226,12 +217,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-mini-kernels
-          name: "Mini Kernel Images (qemu-virt)"
+          name: "Mini Kernel Boot Bundles"
           body: |
-            ## Mini Kernel Images (qemu-virt 最小配置)
+            ## Mini Kernel Boot Bundles
 
-            基于 `configs/kernel/<arch>_qemu_virt_min_defconfig` 构建的最小内核，
-            使用 Ubuntu 系统交叉编译器构建，并已通过系统 QEMU 启动 + 关机验证（4 架构全覆盖）。
+            Linux 内核与 initramfs 启动包。文件名中的 `min` 表示采用
+            `configs/kernel/<arch>_qemu_virt_min_defconfig` 最小内核配置。
+            使用 Ubuntu 系统交叉编译器构建，并已通过系统 QEMU 启动与关机验证（4 架构全覆盖）。
 
             ### 构建版本
             | 组件 | 版本 |
@@ -240,18 +232,16 @@ jobs:
             | BusyBox | `${{ env.BUSYBOX_VER }}` (包内 initramfs 与静态二进制) |
             | CoreMark | `master` (git 最新, initrd 内置 /root/coremark) |
 
-            ### 产物说明（内核/BusyBox 仅提供整包，包内为原始文件名；CoreMark 另提供分立文件）
+            ### 发布附件
             | 文件 | 说明 |
             |------|------|
-            | `<arch>-boot-min.tar.gz` | 解压出 `<arch>-boot-min/` 目录: 内核镜像 (Image/bzImage/vmlinux 原名) + config + System.map + initrd.cpio + busybox + coremark |
-            | `<arch>-kernel-min.tar.gz` | 内核单独包（解压出 `<arch>-kernel-min/` 目录）: 内核镜像 + config + System.map |
-            | `<arch>-coremark` | CoreMark 静态链接二进制 (git master) |
-            | `SHA256SUMS.txt` | 所有文件的 SHA256 校验和 |
+            | `boot-min-<arch>.tar.gz` | 解压到 `boot-min-<arch>/`，包含内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox` 和 `coremark` |
+            | `SHA256SUMS.txt` | 启动包和版本说明的 SHA256 校验和 |
             | `VERSIONS.txt` | 内核、BusyBox 与 CoreMark 版本及构建时间 |
 
             ### 启动示例 (更多见 test/test-qemu-run.sh)
             ```
-            tar -xzf riscv64-boot-min.tar.gz && cd riscv64-boot-min
+            tar -xzf boot-min-riscv64.tar.gz && cd boot-min-riscv64
             qemu-system-riscv64 -M virt -nographic -m 1G -no-reboot -nic none \
               -kernel Image -initrd initrd.cpio \
               -append "console=ttyS0 rdinit=/sbin/poweroff -- -f"
@@ -259,7 +249,10 @@ jobs:
 
             ### 支持架构
             riscv64, aarch64, x86_64, loongarch64
-          files: release/*
+          files: |
+            release/boot-min-*.tar.gz
+            release/VERSIONS.txt
+            release/SHA256SUMS.txt
           overwrite_files: true
           make_latest: false
           prerelease: false

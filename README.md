@@ -438,12 +438,12 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 项目包含三个 GitHub Actions 工作流：
 
 - **`build.yml`**：构建 GCC 工具链，经 `test-toolchain.sh` 冒烟测试后发布到 GitHub Release
-- **`build-images.yml`**：构建 BusyBox initramfs 和 Linux 内核，在 `latest-images` 发布每架构一个启动包，附版本说明和 SHA256 校验和
-- **`build-mini-kernel.yml`**：用系统交叉编译器构建 qemu-virt 最小内核（configs/kernel/），
-  经系统 QEMU 启动+关机验证后发布到独立 Release（tag: latest-mini-kernels，提供 `<arch>-boot-min.tar.gz` 整包及 `<arch>-coremark` 分立文件）
+- **`build-kernel-boot-bundles.yml`**：构建 BusyBox initramfs 和 Linux 内核，发布到 **Kernel Boot Bundles**（`latest-images`）
+- **`build-mini-kernel-boot-bundles.yml`**：用系统交叉编译器构建最小内核，经 QEMU 启动与关机验证后发布到 **Mini Kernel Boot Bundles**（`latest-mini-kernels`）
+
+两个镜像 Release 均发布每架构一个启动包，附 `VERSIONS.txt` 和 `SHA256SUMS.txt`。
 
 产物包含：
 - `cross-<arch>-linux-<libc>.tar.xz` — GCC 交叉编译工具链
-- `<arch>-boot.tar.gz` — 标准启动包。解压到 `<arch>-boot/`，包含内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox` 和 `coremark`
-- `<arch>-kernel-min.tar.gz` — 最小内核单独包（内核镜像 + config + System.map，不含 initrd/busybox）
-- `<arch>-boot-min.tar.gz` — qemu-virt 最小内核整包（解压出 `<arch>-boot-min/` 目录: 内核镜像 + config + System.map + initrd.cpio + busybox + coremark）
+- `boot-<arch>.tar.gz` — Linux 内核与 initramfs 启动包。解压到 `boot-<arch>/`，包含内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox` 和 `coremark`
+- `boot-min-<arch>.tar.gz` — 采用最小内核配置的 Linux 内核与 initramfs 启动包，解压到 `boot-min-<arch>/`

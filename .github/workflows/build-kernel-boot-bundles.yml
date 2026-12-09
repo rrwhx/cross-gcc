@@ -1,4 +1,4 @@
-name: Build BusyBox & Kernel Images
+name: Build Kernel Boot Bundles
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
       - 'build-busybox.sh'
       - 'build-kernel.sh'
       - 'lib.sh'
-      - '.github/workflows/build-images.yml'
+      - '.github/workflows/build-kernel-boot-bundles.yml'
   pull_request:
     branches: [main, master]
   workflow_dispatch:
@@ -81,7 +81,7 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          bundle="${ARCH}-boot"
+          bundle="boot-$ARCH"
           mkdir -p "$bundle"
           cp -p "build-busybox-$ARCH/busybox" "$bundle/busybox"
           cp -p "coremark-$ARCH" "$bundle/coremark"
@@ -101,7 +101,7 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: |
-          bundle="${ARCH}-boot"
+          bundle="boot-$ARCH"
           kernel="kernel-$ARCH"
           cp "$kernel/"{vmlinux,config,System.map} "$bundle/"
           for img in Image Image.gz bzImage zImage; do
@@ -118,7 +118,7 @@ jobs:
       - name: Upload boot bundle
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ matrix.arch }}-boot.tar.gz
+          path: boot-${{ matrix.arch }}.tar.gz
           archive: false
           if-no-files-found: error
           retention-days: 7
@@ -166,7 +166,7 @@ jobs:
       - name: Prepare release files
         run: |
           mkdir -p release
-          cp artifacts/*-boot.tar.gz release/
+          cp artifacts/boot-*.tar.gz release/
           # 版本说明文件（一并纳入 SHA256SUMS）
           {
             echo "Linux kernel : ${KERNEL_VER:-unknown} (最新稳定发布版)"
@@ -174,7 +174,7 @@ jobs:
             echo "CoreMark     : master (git 最新)"
             echo "Built (UTC)  : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } > release/VERSIONS.txt
-          ( cd release && sha256sum -- *-boot.tar.gz VERSIONS.txt > SHA256SUMS.txt )
+          ( cd release && sha256sum -- boot-*.tar.gz VERSIONS.txt > SHA256SUMS.txt )
           echo "=== Release files ==="
           ls -lh release/
 
@@ -182,11 +182,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-images
-          name: "Latest BusyBox & Kernel Images"
+          name: "Kernel Boot Bundles"
           body: |
-            ## BusyBox & Kernel Images
+            ## Kernel Boot Bundles
 
-            自动构建的 BusyBox initramfs 和 Linux 内核镜像。
+            每个架构发布一个 Linux 内核与 initramfs 启动包。
 
             ### 构建版本
             | 组件 | 版本 |
@@ -198,14 +198,14 @@ jobs:
             ### 发布附件
             | 文件 | 说明 |
             |------|------|
-            | `<arch>-boot.tar.gz` | 每架构一个启动包。解压到 `<arch>-boot/`，包含内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox` 和 `coremark` |
+            | `boot-<arch>.tar.gz` | 解压到 `boot-<arch>/`，包含内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox` 和 `coremark` |
             | `SHA256SUMS.txt` | 启动包和版本说明的 SHA256 校验和 |
             | `VERSIONS.txt` | 内核、BusyBox 与 CoreMark 版本及构建时间 |
 
             ### 支持架构
             riscv64, aarch64, x86_64, loongarch64
           files: |
-            release/*-boot.tar.gz
+            release/boot-*.tar.gz
             release/VERSIONS.txt
             release/SHA256SUMS.txt
           overwrite_files: true
