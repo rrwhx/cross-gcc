@@ -23,7 +23,7 @@ usage() {
     cat <<EOF
 用法: $(basename "$0") --arch ARCH [选项]
 
-生成 QEMU virt 最小内核配置 (defconfig + 裁剪) 并构建
+生成内建 VirtIO 驱动的最小内核配置并构建
 
   --src-dir DIR        已有 Linux 源码树根目录，含顶层 Makefile (必填，或设置 SRC_DIR)
   --arch ARCH          目标架构 (riscv64|aarch64|x86_64|loongarch64)
@@ -119,17 +119,17 @@ config_cmd=("$SRC_DIR/scripts/config" --file "$BUILD_DIR/.config")
    -d BLOCK -d SWAP \
    -d EXT4_FS -d BTRFS_FS -d XFS_FS -d F2FS_FS -d AUTOFS_FS -d ISO9660_FS -d VFAT_FS \
    -d MSDOS_FS -d NETWORK_FILESYSTEMS -d MISC_FILESYSTEMS -d QUOTA -d FUSE_FS -d OVERLAY_FS \
-   -d CGROUPS -d SYSVIPC -d POSIX_MQUEUE -d AUDIT -d SECURITY -d KEYS -d BPF_SYSCALL \
+   -d CGROUPS -d AUDIT -d SECURITY -d KEYS -d BPF_SYSCALL \
    -d SCHED_AUTOGROUP -d SCHED_CORE -d PSI -d IKHEADERS -d BSD_PROCESS_ACCT \
-   -d TASKSTATS -d RELAY -d WERROR -d BINFMT_MISC -d IRQ_TIME_ACCOUNTING \
+   -d TASKSTATS -d RELAY -d WERROR -d IRQ_TIME_ACCOUNTING \
    -e NAMESPACES -e USER_NS -e CHECKPOINT_RESTORE \
-   -d FTRACE -d PROFILING -d PERF_EVENTS -d KPROBES -d MODULES -d IKCONFIG \
+   -d FTRACE -d PROFILING -d PERF_EVENTS -d KPROBES -d MODULES -d FW_CFG_SYSFS \
    -d KSM -d MEMORY_HOTPLUG -d CMA -d NUMA \
    -d SUSPEND -d HIBERNATION \
    -d SECCOMP -d STACKPROTECTOR -d VMAP_STACK -d STRICT_KERNEL_RWX -d RANDOMIZE_BASE \
    -d IO_URING -d RSEQ -d COREDUMP -d DNOTIFY \
    -d LEGACY_PTYS -d CONNECTOR -d KEXEC -d KEXEC_FILE -d CRASH_DUMP \
-   -d RD_BZIP2 -d RD_LZMA -d RD_XZ -d RD_LZO -d RD_LZ4 -d RD_ZSTD -e RD_GZIP \
+   -d RD_BZIP2 -d RD_LZMA -d RD_XZ -d RD_LZO -d RD_LZ4 -e RD_GZIP \
    -d CRYPTO_HW -d NLS -d XZ_DEC -d CRYPTO_SELFTESTS \
    -d INIT_STACK_ALL_ZERO -e INIT_STACK_NONE \
    -d PREEMPT -d PREEMPT_VOLUNTARY -d PREEMPT_DYNAMIC \
@@ -232,10 +232,13 @@ esac
 # ---- 二次收敛: 处理被 select/choice 翻回来的项 ----
 # 注: 本版本内核 PREEMPT_NONE 仅限 ARCH_NO_PREEMPT 架构;
 #     统一使用 choice 默认的 PREEMPT_LAZY, 与 riscv 实际状态一致
-"${config_cmd[@]}" -d CGROUPS -d CPU_FREQ -d NLS -d PM_DEBUG \
+# 通过 /dev/loop-control 按需创建 loop 设备，避免启动时预建 8 个。
+"${config_cmd[@]}" -d CGROUPS -d CPU_FREQ -d PM_DEBUG --set-val BLK_DEV_LOOP_MIN_COUNT 0 \
    -d PREEMPT -d PREEMPT_DYNAMIC -d PREEMPT_VOLUNTARY -e PREEMPT_LAZY >/dev/null
 
-"${make_cmd[@]}" olddefconfig >/dev/null || exit 1
+# 先收敛裁剪结果，再启用启动包需要的驱动，避免带回 defconfig 中的整套设备。
+configure_kernel_builtins "$SRC_DIR" "$BUILD_DIR" "$KERNEL_ARCH" "$CROSS_COMPILE" "$BUILD_DIR"
+grep -qx 'CONFIG_BLK_DEV_LOOP_MIN_COUNT=0' "$BUILD_DIR/.config" || error "未能关闭 loop 设备预创建"
 echo "--- 关键项校验:"
 grep -E '^CONFIG_(PREEMPT|PREEMPT_NONE|PREEMPT_LAZY|CGROUPS|CPU_FREQ|SMP|SCHED_AUTOGROUP)=y' "$BUILD_DIR/.config"
 

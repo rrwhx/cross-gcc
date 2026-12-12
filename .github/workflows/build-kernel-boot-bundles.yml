@@ -101,6 +101,7 @@ jobs:
         env:
           ARCH: ${{ matrix.arch }}
         run: |
+          source ./lib.sh
           bundle="boot-$ARCH"
           kernel="kernel-$ARCH"
           cp "$kernel/"{vmlinux,config,System.map} "$bundle/"
@@ -109,7 +110,8 @@ jobs:
               cp "$kernel/$img" "$bundle/"
             fi
           done
-          for program in busybox coremark; do
+          write_qemu_boot_script "$ARCH" "$bundle"
+          for program in boot.sh busybox coremark; do
             [ -x "$bundle/$program" ] || { echo "::error::$bundle/$program 缺少可执行权限"; exit 1; }
           done
           tar -czf "$bundle.tar.gz" "$bundle"
@@ -198,9 +200,16 @@ jobs:
             ### 发布附件
             | 文件 | 说明 |
             |------|------|
-            | `boot-<arch>.tar.gz` | 解压到 `boot-<arch>/`，包含内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox` 和 `coremark` |
+            | `boot-<arch>.tar.gz` | 解压到 `boot-<arch>/`，包含 `boot.sh`、内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox` 和 `coremark` |
             | `SHA256SUMS.txt` | 启动包和版本说明的 SHA256 校验和 |
             | `VERSIONS.txt` | 内核、BusyBox 与 CoreMark 版本及构建时间 |
+
+            ### 启动示例
+            在安装了对应架构 QEMU 的宿主机上解压，运行 `./boot.sh` 进入交互 shell，或传入命令让客户机执行后关机。
+            ```bash
+            tar -xzf boot-riscv64.tar.gz
+            ./boot-riscv64/boot.sh 'uname -a'
+            ```
 
             ### 支持架构
             riscv64, aarch64, x86_64, loongarch64

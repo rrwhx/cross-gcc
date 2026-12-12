@@ -437,6 +437,77 @@ build_step() {
     fi
 }
 
+# 两种启动包共用以下配置，可通过附加参数指定更多内建项。
+configure_kernel_builtins() {
+    local src="$1" build="$2" arch="$3" cross="$4" logs="$5"
+    shift 5
+    local option
+    local config_args=()
+    local builtin_options=(
+        PCI VIRTIO_MENU VIRTIO_PCI VIRTIO_MMIO VIRTIO_MMIO_CMDLINE_DEVICES
+        BLOCK BLK_DEV VIRTIO_BLK BLK_DEV_NVME BLK_DEV_LOOP
+        SCSI BLK_DEV_SD SCSI_LOWLEVEL SCSI_VIRTIO
+        NET INET PACKET NETDEVICES NET_CORE TUN VIRTIO_NET VIRTIO_CONSOLE
+        NETWORK_FILESYSTEMS NET_9P NET_9P_VIRTIO 9P_FS
+        HW_RANDOM HW_RANDOM_VIRTIO VIRTIO_BALLOON
+        FUSE_FS VIRTIO_FS VSOCKETS VIRTIO_VSOCKETS
+        DRM DRM_VIRTIO_GPU DRM_VIRTIO_GPU_KMS
+        EXT4_FS EXT4_FS_POSIX_ACL OVERLAY_FS
+        FAT_FS VFAT_FS NLS NLS_CODEPAGE_437 NLS_ISO8859_1 NLS_UTF8
+        MISC_FILESYSTEMS SQUASHFS SQUASHFS_ZLIB SQUASHFS_XZ SQUASHFS_ZSTD
+        BLK_DEV_INITRD RD_ZSTD BINFMT_MISC SYSVIPC POSIX_MQUEUE IKCONFIG IKCONFIG_PROC
+        "$@"
+    )
+    if [[ "$arch" == arm64 || "$arch" == riscv ]]; then
+        builtin_options+=(PCI_HOST_GENERIC)
+    fi
+    if grep -q '^config VIRTIO_RTC$' "$src/drivers/virtio/Kconfig"; then
+        builtin_options+=(RTC_CLASS POSIX_TIMERS PTP_1588_CLOCK VIRTIO_RTC VIRTIO_RTC_CLASS VIRTIO_RTC_PTP)
+    else
+        warn "Linux 源码未提供 VirtIO RTC，跳过该驱动"
+    fi
+
+    info "配置启动包内建驱动和文件系统"
+    for option in "${builtin_options[@]}"; do
+        config_args+=(-e "$option")
+    done
+    "$src/scripts/config" --file "$build/.config" "${config_args[@]}" || error "写入内核内建配置失败"
+    build_step "kernel_builtin_config" "$logs" \
+        "${MAKE:-make}" -C "$src" O="$build" ARCH="$arch" CROSS_COMPILE="$cross" olddefconfig
+    for option in "${builtin_options[@]}"; do
+        grep -qx "CONFIG_$option=y" "$build/.config" \
+            || error "CONFIG_$option 未能设为内建，请检查内核配置依赖"
+    done
+}
+
+# 为启动包生成独立的宿主机脚本，固定目标架构和包内镜像名。
+write_qemu_boot_script() {
+    local arch="$1" bundle="$2" machine=virt cpu kernel console=ttyS0
+    case "$arch" in
+        x86_64)      machine=q35; cpu=Haswell; kernel=bzImage ;;
+        aarch64)     cpu=neoverse-n2; kernel=Image; console=ttyAMA0 ;;
+        riscv64)     cpu=rva23s64; kernel=Image ;;
+        loongarch64) cpu=la464; kernel=vmlinux ;;
+        *) error "不支持的启动包架构: $arch" ;;
+    esac
+    [[ -s "$bundle/$kernel" && -s "$bundle/initrd.cpio" ]] || error "启动包缺少 $kernel 或 initrd.cpio"
+
+    cat > "$bundle/boot.sh" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd -- "\$(dirname -- "\${BASH_SOURCE[0]}")"
+cmdline="console=$console"
+# 无参数时进入交互 shell，传入命令时由客户机 /init 执行后关机。
+if (( \$# )); then
+    cmdline+=" -- \$*"
+fi
+exec qemu-system-$arch -M $machine -cpu $cpu -m 1G -nographic -no-reboot -nic none \\
+    -kernel $kernel -initrd initrd.cpio -append "\$cmdline"
+EOF
+    chmod 755 "$bundle/boot.sh"
+}
+
 # 危险路径护栏：校验目标目录可安全执行 rm -rf
 # 拒绝空值、根目录、家目录及常见共享/系统目录，避免 --fresh 误删无关文件
 # 用法: assert_safe_to_delete "$dir"

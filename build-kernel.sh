@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# cross-compile Linux kernel with KVM guest support
+# 交叉编译 Linux 内核，标准配置内建常用设备驱动和文件系统。
 set -euo pipefail
 
 if command -v readlink >/dev/null 2>&1; then
@@ -39,7 +39,7 @@ usage() {
     cat <<EOF
 用法: $(basename "$0") --arch ARCH [选项]
 
-交叉编译 Linux 内核 (defconfig + kvm_guest.config)
+交叉编译 Linux 内核
 
   --arch            目标架构 (例如: riscv64, aarch64, x86_64)
   --toolchain-dir   工具链根目录，与 --target 同时使用 (含 bin/<target>-gcc)
@@ -53,7 +53,10 @@ usage() {
   --linux-ver       Linux 内核版本 (默认: ${LINUX_VER}, 支持 git[:REF])
   --src-dir         已有 Linux 源码树根目录 (含顶层 Makefile，跳过下载/解压)
   --defconfig       使用指定的内核 config 文件 (复制为 .config 后 make olddefconfig)
-                    默认不使用，仍为 defconfig + kvm_guest.config
+                    默认使用 defconfig + kvm_guest.config
+                    x86_64/aarch64/riscv64/loongarch64 的默认配置还内建 VirtIO、NVMe、
+                    USB 存储、光驱、E1000/E1000E、虚拟网络、VFAT、exFAT、ISO9660 等，
+                    并提供 /proc/config.gz
                     x86_64 时无论哪种配置都会强制启用 CONFIG_PVH (vmlinux 可直接被 QEMU 加载)
   --output          输出目录 (默认: <work-dir>/kernel-<arch>)
   --mirror          下载镜像源 (默认: ${MIRROR})
@@ -213,6 +216,21 @@ else
     build_step "kernel_kvm_guest_config" "$LOG_DIR" \
         make -C "$SRC_DIR" O="$BUILD_DIR" \
         ARCH="$KERNEL_ARCH" CROSS_COMPILE="$CROSS_COMPILE" kvm_guest.config
+
+    case "$ARCH" in
+        x86_64|aarch64|riscv64|loongarch64)
+            standard_builtin=(
+                BLK_DEV_SR ISO9660_FS JOLIET ZISOFS
+                USB_SUPPORT USB USB_STORAGE USB_UAS EXFAT_FS
+                ETHERNET NET_VENDOR_INTEL E1000 E1000E
+                VETH BRIDGE VLAN_8021Q INET_DIAG INET_TCP_DIAG
+                PVPANIC PVPANIC_PCI
+                PCIEPORTBUS HOTPLUG_PCI HOTPLUG_PCI_PCIE
+            )
+            configure_kernel_builtins "$SRC_DIR" "$BUILD_DIR" "$KERNEL_ARCH" "$CROSS_COMPILE" "$LOG_DIR" \
+                "${standard_builtin[@]}"
+            ;;
+    esac
 fi
 
 # x86: 强制启用 CONFIG_PVH (依赖 HYPERVISOR_GUEST), 使 QEMU -kernel 可直接加载 vmlinux

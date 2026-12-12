@@ -442,8 +442,26 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 - **`build-mini-kernel-boot-bundles.yml`**：用系统交叉编译器构建最小内核，经 QEMU 启动与关机验证后发布到 **Mini Kernel Boot Bundles**（`latest-mini-kernels`）
 
 两个镜像 Release 均发布每架构一个启动包，附 `VERSIONS.txt` 和 `SHA256SUMS.txt`。
+两种内核均可通过 `/proc/config.gz` 查看配置。最小内核通过 `/dev/loop-control` 按需创建 loop 设备。
+
+| 类别 | 两种内核均内建 | 标准内核额外内建 |
+|---|---|---|
+| VirtIO | PCI、MMIO、块设备、SCSI、网卡、串口、9P、RNG、Balloon、VirtioFS、vsock、GPU，源码支持时还包括 RTC 及其 RTC class 和 PTP 接口 | — |
+| 存储与文件系统 | NVMe、loop、ext4（含 POSIX ACL）、VFAT、UTF-8 文件名（NLS）、OverlayFS、SquashFS（ZLIB、XZ、Zstd） | USB 大容量存储、UAS、exFAT、光驱、ISO9660（Joliet、zisofs） |
+| 网络 | packet socket、TUN/TAP | E1000/E1000E、veth、网桥、802.1Q VLAN、TCP 套接字诊断 |
+| 系统 | Zstd 压缩的 initramfs、System V IPC、POSIX 消息队列、`binfmt_misc` | PCIe 热插拔、PCI pvpanic |
 
 产物包含：
 - `cross-<arch>-linux-<libc>.tar.xz` — GCC 交叉编译工具链
-- `boot-<arch>.tar.gz` — Linux 内核与 initramfs 启动包。解压到 `boot-<arch>/`，包含内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox` 和 `coremark`
+- `boot-<arch>.tar.gz` — Linux 内核与 initramfs 启动包。解压到 `boot-<arch>/`，包含 `boot.sh`、内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox` 和 `coremark`
 - `boot-min-<arch>.tar.gz` — 采用最小内核配置的 Linux 内核与 initramfs 启动包，解压到 `boot-min-<arch>/`
+
+在宿主机的 `PATH` 中准备好对应的 `qemu-system-<arch>`，解压任一启动包即可运行其中的 `boot.sh`。
+脚本从自身所在目录加载镜像。无参数时进入交互 shell，传入命令时由客户机的 `/init` 执行后关机。
+
+```bash
+tar -xzf boot-min-riscv64.tar.gz
+./boot-min-riscv64/boot.sh
+./boot-min-riscv64/boot.sh 'uname -a'
+./boot-min-riscv64/boot.sh /root/coremark
+```
