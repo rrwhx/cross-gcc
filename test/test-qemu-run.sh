@@ -14,50 +14,32 @@ source "$SCRIPT_DIR/../lib.sh"
 # 配置
 # ---------------------------------------------------------------------------
 QEMU_DIR="${QEMU_DIR:-$HOME/qemu_upstream/build}"
-IMAGES_DIR="${IMAGES_DIR:-$(pwd)}"
+IMAGES_DIR_DEFAULT="${IMAGES_DIR:-$PWD}"
+IMAGES_DIR=""
+BUNDLE_DIR=""
 TIMEOUT="${TIMEOUT:-30}"
 VERBOSE=false
 STRICT=false
 
 # ---------------------------------------------------------------------------
-# 架构配置：每个函数构造 cmd 数组
+# 按架构构造 QEMU 命令
 # ---------------------------------------------------------------------------
 ALL_ARCHS=(aarch64 loongarch64 riscv64 x86_64)
 
-cmd_qemu_aarch64() {
-    cmd=("$QEMU_DIR/qemu-system-aarch64"
+build_qemu_cmd() {
+    local arch="$1" kernel="$2" initrd="$3" machine=virt cpu console_args
+    case "$arch" in
+        aarch64)     cpu=neoverse-n2; console_args="console=ttyAMA0" ;;
+        loongarch64) cpu=la464; console_args="console=ttyS0" ;;
+        riscv64)     cpu=rva23s64; console_args="earlycon=sbi console=ttyS0" ;;
+        x86_64)      machine=q35; cpu=qemu64; console_args="earlyprintk=ttyS0,115200 console=ttyS0" ;;
+        *) error "不支持的架构: $arch" ;;
+    esac
+    cmd=("$QEMU_DIR/qemu-system-$arch"
         -nographic -m 1G -no-reboot -nic none
-        -M virt -cpu neoverse-n2
-        -kernel "$IMAGES_DIR/aarch64-Image"
-        -initrd "$IMAGES_DIR/initrd-aarch64.cpio"
-        -append "console=ttyAMA0 rdinit=/sbin/poweroff -- -f")
-}
-
-cmd_qemu_loongarch64() {
-    cmd=("$QEMU_DIR/qemu-system-loongarch64"
-        -nographic -m 1G -no-reboot -nic none
-        -M virt -cpu la464
-        -kernel "$IMAGES_DIR/loongarch64-vmlinux"
-        -initrd "$IMAGES_DIR/initrd-loongarch64.cpio"
-        -append "console=ttyS0 rdinit=/sbin/poweroff -- -f")
-}
-
-cmd_qemu_riscv64() {
-    cmd=("$QEMU_DIR/qemu-system-riscv64"
-        -nographic -m 1G -no-reboot -nic none
-        -M virt -cpu rva23s64
-        -kernel "$IMAGES_DIR/riscv64-Image"
-        -initrd "$IMAGES_DIR/initrd-riscv64.cpio"
-        -append "earlycon=sbi console=ttyS0 rdinit=/sbin/poweroff -- -f")
-}
-
-cmd_qemu_x86_64() {
-    cmd=("$QEMU_DIR/qemu-system-x86_64"
-        -nographic -m 1G -no-reboot -nic none
-        -M q35 -cpu Haswell
-        -kernel "$IMAGES_DIR/x86_64-bzImage"
-        -initrd "$IMAGES_DIR/initrd-x86_64.cpio"
-        -append "earlyprintk=ttyS0,115200 console=ttyS0 rdinit=/sbin/poweroff -- -f")
+        -M "$machine" -cpu "$cpu"
+        -kernel "$kernel" -initrd "$initrd"
+        -append "$console_args rdinit=/sbin/poweroff -- -f")
 }
 
 # ---------------------------------------------------------------------------
@@ -76,14 +58,16 @@ usage() {
 
   --qemu-dir      QEMU 二进制目录 (默认: \$QEMU_DIR 或 ~/qemu_upstream/build)
   --images-dir    内核/initramfs 所在目录 (默认: 当前目录)
+  --bundle-dir    单个解压后的启动包目录，需指定一个 --arch，与 --images-dir 互斥
   --timeout       单次启动超时秒数 (默认: $TIMEOUT)
   --verbose       显示 QEMU 输出（用于调试）
-  --strict        严格模式: 跳过(SKIP)也视为失败 (CI 用, 防止环境缺失时假阳性通过)
+  --strict        跳过或未看到内核关机消息也视为失败
   -h,--help       显示帮助
 
 示例:
   $(basename "$0")                          # 测试所有架构
   $(basename "$0") --arch riscv64,aarch64          # 仅测试指定架构
+  $(basename "$0") --arch x86_64 --bundle-dir ./boot-min-x86_64
   $(basename "$0") --images-dir ./release   # 指定产物目录
   $(basename "$0") --verbose --arch riscv64        # 调试模式查看输出
 EOF
@@ -98,6 +82,7 @@ while [[ $# -gt 0 ]]; do
             IFS=',' read -ra ARCHS <<< "$2"; shift 2;;
         --qemu-dir)    require_option_value "$@"; QEMU_DIR="$2"; shift 2;;
         --images-dir)  require_option_value "$@"; IMAGES_DIR="$2"; shift 2;;
+        --bundle-dir)  require_option_value "$@"; BUNDLE_DIR="$2"; shift 2;;
         --timeout)     require_option_value "$@"; require_positive_integer "$1" "$2"; TIMEOUT="$2"; shift 2;;
         --verbose)     VERBOSE=true; shift;;
         --strict)      STRICT=true; shift;;
@@ -108,35 +93,29 @@ done
 
 require_positive_integer "运行超时" "$TIMEOUT"
 
-[[ ${#ARCHS[@]} -eq 0 ]] && ARCHS=("${ALL_ARCHS[@]}")
-for arch in "${ARCHS[@]}"; do
-    declare -f "cmd_qemu_$arch" >/dev/null 2>&1 || error "不支持的架构: $arch"
-done
+if [[ -n "$BUNDLE_DIR" ]]; then
+    [[ -z "$IMAGES_DIR" ]] || error "--bundle-dir 与 --images-dir 不能同时使用"
+    [[ ${#ARCHS[@]} -eq 1 ]] || error "--bundle-dir 需要通过 --arch 指定一个架构"
+else
+    IMAGES_DIR="${IMAGES_DIR:-$IMAGES_DIR_DEFAULT}"
+    [[ ${#ARCHS[@]} -eq 0 ]] && ARCHS=("${ALL_ARCHS[@]}")
+fi
 
 # ---------------------------------------------------------------------------
 # 前置检查
 # ---------------------------------------------------------------------------
 preflight_check() {
-    local arch="$1"
-    local qemu_bin="${cmd[0]}"
-    local kernel="" initrd=""
-
-    for ((i=1; i<${#cmd[@]}; i++)); do
-        case "${cmd[$i]}" in
-            -kernel) kernel="${cmd[$((i+1))]}" ;;
-            -initrd) initrd="${cmd[$((i+1))]}" ;;
-        esac
-    done
+    local arch="$1" kernel="$2" initrd="$3" qemu_bin="${cmd[0]}"
 
     if [[ ! -x "$qemu_bin" ]]; then
         warn "QEMU 不存在: $qemu_bin，跳过 $arch"
         return 1
     fi
-    if [[ -n "$kernel" && ! -f "$kernel" ]]; then
+    if [[ ! -f "$kernel" ]]; then
         warn "内核不存在: $kernel，跳过 $arch"
         return 1
     fi
-    if [[ -n "$initrd" && ! -f "$initrd" ]]; then
+    if [[ ! -f "$initrd" ]]; then
         warn "initramfs 不存在: $initrd，跳过 $arch"
         return 1
     fi
@@ -149,19 +128,21 @@ preflight_check() {
 PASS=0
 FAIL=0
 SKIP=0
+qemu_log=$(mktemp)
+trap 'rm -f -- "$qemu_log"' EXIT
 
 for arch in "${ARCHS[@]}"; do
-    cmd_fn="cmd_qemu_${arch}"
-    if ! declare -f "$cmd_fn" >/dev/null 2>&1; then
-        warn "未知架构: $arch，跳过"
-        ((++SKIP))
-        continue
+    image=$(kernel_image_name "$arch")
+    if [[ -n "$BUNDLE_DIR" ]]; then
+        kernel="$BUNDLE_DIR/$image"
+        initrd="$BUNDLE_DIR/initrd.cpio"
+    else
+        kernel="$IMAGES_DIR/$arch-$image"
+        initrd="$IMAGES_DIR/initrd-$arch.cpio"
     fi
+    build_qemu_cmd "$arch" "$kernel" "$initrd"
 
-    cmd=()
-    $cmd_fn
-
-    if ! preflight_check "$arch"; then
+    if ! preflight_check "$arch" "$kernel" "$initrd"; then
         ((++SKIP))
         continue
     fi
@@ -171,15 +152,20 @@ for arch in "${ARCHS[@]}"; do
 
     start_time=$(date +%s)
 
+    ret=0
     if [[ "$VERBOSE" == true ]]; then
-        if timeout "$TIMEOUT" "${cmd[@]}" < /dev/null; then ret=0; else ret=$?; fi
+        timeout "$TIMEOUT" "${cmd[@]}" < /dev/null 2>&1 | tee "$qemu_log" || ret=$?
     else
-        if timeout "$TIMEOUT" "${cmd[@]}" < /dev/null > /dev/null 2>&1; then ret=0; else ret=$?; fi
+        timeout "$TIMEOUT" "${cmd[@]}" < /dev/null > "$qemu_log" 2>&1 || ret=$?
     fi
 
     elapsed=$(( $(date +%s) - start_time ))
 
-    if [[ $ret -eq 0 ]]; then
+    # 使用 -no-reboot 时，客户机异常重启也可能让 QEMU 返回 0。
+    if [[ $ret -eq 0 && "$STRICT" == true ]] && ! grep -Fq 'Power down' "$qemu_log"; then
+        warn "$arch: QEMU 已退出，但未看到内核关机消息 (${elapsed}s)"
+        ((++FAIL))
+    elif [[ $ret -eq 0 ]]; then
         ok "$arch: 启动并正常关机 (${elapsed}s)"
         ((++PASS))
     elif [[ $ret -eq 124 ]]; then

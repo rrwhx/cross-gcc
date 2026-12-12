@@ -33,6 +33,7 @@ LOG_DIR=""
 SRC_DIR=""
 DEFCONFIG=""
 OUTPUT_DIR=""
+IMAGE_ONLY=false
 CLEAN_BUILD=false
 
 usage() {
@@ -59,6 +60,7 @@ usage() {
                     并提供 /proc/config.gz
                     x86_64 时无论哪种配置都会强制启用 CONFIG_PVH (vmlinux 可直接被 QEMU 加载)
   --output          输出目录 (默认: <work-dir>/kernel-<arch>)
+  --image-only      只构建启动镜像及 vmlinux、config、System.map，跳过模块构建和安装
   --mirror          下载镜像源 (默认: ${MIRROR})
   -j,--jobs         并行编译线程数 (默认: ${JOBS})
   --clean           构建完成后删除构建目录和日志目录
@@ -68,7 +70,7 @@ usage() {
   $(basename "$0") --arch riscv64 --toolchain-dir ./cross-riscv64-linux-gnu --target riscv64-linux-gnu
   $(basename "$0") --arch riscv64 --cross-compile riscv64-linux-gnu- --src-dir ./downloads/linux-7.1.1
   $(basename "$0") --arch riscv64 --linux-ver git:v6.12 --cross-compile riscv64-linux-gnu-
-  $(basename "$0") --arch riscv64 --cross-compile riscv64-linux-gnu- --defconfig configs/kernel/riscv_qemu_virt_min_defconfig
+  $(basename "$0") --arch riscv64 --cross-compile riscv64-linux-gnu- --image-only --defconfig configs/kernel/riscv64_qemu_virt_min_defconfig
 EOF
     exit 0
 }
@@ -87,6 +89,7 @@ while [[ $# -gt 0 ]]; do
         --src-dir)        require_option_value "$@"; SRC_DIR="$2"; shift 2;;
         --defconfig)      require_option_value "$@"; DEFCONFIG="$2"; shift 2;;
         --output)         require_option_value "$@"; OUTPUT_DIR="$2"; shift 2;;
+        --image-only)     IMAGE_ONLY=true; shift;;
         --mirror)         require_option_value "$@"; MIRROR="$2"; shift 2;;
         -j|--jobs)        require_option_value "$@"; require_positive_integer "$1" "$2"; JOBS="$2"; shift 2;;
         --clean)          CLEAN_BUILD=true; shift;;
@@ -252,16 +255,28 @@ fi
 # ---------------------------------------------------------------------------
 step "=== 编译内核 ==="
 info "工作目录: $BUILD_DIR"
-info "make -j${JOBS} ARCH=$KERNEL_ARCH CROSS_COMPILE=$CROSS_COMPILE"
+# 显式指定镜像目标，保留 CONFIG_MODULES 和已有的模块配置。
+make_targets=()
+boot_images=(Image Image.gz bzImage zImage)
+if $IMAGE_ONLY; then
+    image=$(kernel_image_name "$ARCH")
+    make_targets=("$image")
+    boot_images=()
+    if [[ "$image" != vmlinux ]]; then
+        boot_images=("$image")
+    fi
+fi
 build_step "kernel_build" "$LOG_DIR" \
     make -C "$SRC_DIR" O="$BUILD_DIR" -j"${JOBS}" \
-    ARCH="$KERNEL_ARCH" CROSS_COMPILE="$CROSS_COMPILE"
+    ARCH="$KERNEL_ARCH" CROSS_COMPILE="$CROSS_COMPILE" "${make_targets[@]}"
 
 # ---------------------------------------------------------------------------
 # 阶段 4: 安装模块与复制产物
 # ---------------------------------------------------------------------------
-step "=== 安装模块 ==="
-if grep -q '^CONFIG_MODULES=y' "$BUILD_DIR/.config"; then
+if $IMAGE_ONLY; then
+    info "仅构建镜像，跳过 modules_install"
+elif grep -q '^CONFIG_MODULES=y' "$BUILD_DIR/.config"; then
+    step "=== 安装模块 ==="
     info "安装模块到: $OUTPUT_DIR"
     build_step "kernel_modules_install" "$LOG_DIR" \
         make -C "$SRC_DIR" O="$BUILD_DIR" modules_install \
@@ -272,6 +287,12 @@ else
 fi
 
 step "=== 复制内核镜像 ==="
+BOOT_DIR="$BUILD_DIR/arch/$KERNEL_ARCH/boot"
+if $IMAGE_ONLY; then
+    for f in "$BUILD_DIR/"{vmlinux,.config,System.map}; do
+        [[ -s "$f" ]] || error "缺少内核产物: $f"
+    done
+fi
 # 复制 vmlinux
 if [[ -f "$BUILD_DIR/vmlinux" ]]; then
     cp "$BUILD_DIR/vmlinux" "$OUTPUT_DIR/"
@@ -279,11 +300,12 @@ if [[ -f "$BUILD_DIR/vmlinux" ]]; then
 fi
 
 # 复制架构特定的 Image
-BOOT_DIR="$BUILD_DIR/arch/$KERNEL_ARCH/boot"
-for img in Image Image.gz bzImage zImage; do
+for img in "${boot_images[@]}"; do
     if [[ -f "$BOOT_DIR/$img" ]]; then
         cp "$BOOT_DIR/$img" "$OUTPUT_DIR/"
         info "已复制: $img"
+    elif $IMAGE_ONLY; then
+        error "缺少启动镜像: $BOOT_DIR/$img"
     fi
 done
 
@@ -309,7 +331,7 @@ if [[ -f "$OUTPUT_DIR/vmlinux" ]]; then
 fi
 
 echo -e "内核产物:"
-for f in vmlinux Image Image.gz bzImage zImage config System.map; do
+for f in vmlinux "${boot_images[@]}" config System.map; do
     if [[ -f "$OUTPUT_DIR/$f" ]]; then
         echo -e "  ${GREEN}$(ls -lh "$OUTPUT_DIR/$f")${NC}"
     fi

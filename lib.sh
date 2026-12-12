@@ -480,16 +480,27 @@ configure_kernel_builtins() {
     done
 }
 
+# 构建目标与 QEMU 加载的镜像名保持一致。
+kernel_image_name() {
+    case "$1" in
+        x86_64|i686|x86)                     echo bzImage ;;
+        aarch64|arm64|riscv64|riscv32|riscv) echo Image ;;
+        arm)                                 echo zImage ;;
+        *)                                   echo vmlinux ;;
+    esac
+}
+
 # 为启动包生成独立的宿主机脚本，固定目标架构和包内镜像名。
 write_qemu_boot_script() {
     local arch="$1" bundle="$2" machine=virt cpu kernel console=ttyS0
     case "$arch" in
-        x86_64)      machine=q35; cpu=Haswell; kernel=bzImage ;;
-        aarch64)     cpu=neoverse-n2; kernel=Image; console=ttyAMA0 ;;
-        riscv64)     cpu=rva23s64; kernel=Image ;;
-        loongarch64) cpu=la464; kernel=vmlinux ;;
+        x86_64)      machine=q35; cpu=Haswell ;;
+        aarch64)     cpu=neoverse-n2; console=ttyAMA0 ;;
+        riscv64)     cpu=rva23s64 ;;
+        loongarch64) cpu=la464 ;;
         *) error "不支持的启动包架构: $arch" ;;
     esac
+    kernel=$(kernel_image_name "$arch")
     [[ -s "$bundle/$kernel" && -s "$bundle/initrd.cpio" ]] || error "启动包缺少 $kernel 或 initrd.cpio"
 
     cat > "$bundle/boot.sh" <<EOF

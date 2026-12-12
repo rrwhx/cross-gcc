@@ -149,7 +149,13 @@ LLVM 批量入口每次只接受一个版本，可同时构建多个架构。构
 ./build-kernel.sh --arch riscv64 \
     --cross-compile ./cross-riscv64-linux-gnu/bin/riscv64-linux-gnu- \
     --defconfig configs/kernel/riscv64_qemu_virt_min_defconfig
+
+# 只构建启动需要的镜像和调试文件
+./build-kernel.sh --arch riscv64 --image-only --output ./kernel-riscv64 \
+    --toolchain-dir ./cross-riscv64-linux-gnu --target riscv64-linux-gnu
 ```
+
+`--image-only` 保留内核配置，指定镜像目标并跳过模块安装。省略该选项时仍执行完整构建，按配置编译并安装模块。
 
 #### 5. 交叉编译第三方库
 
@@ -421,13 +427,16 @@ Flang 的部分源文件编译时占用数 GB 内存；16 GB 内存的机器建�
 # 2) 系统模拟冒烟测试：启动交叉编译的内核 + initramfs
 ./test/test-qemu-run.sh --arch riscv64,aarch64 --qemu-dir ./qemu-install/bin
 
+# 直接测试单个已解压的启动包
+./test/test-qemu-run.sh --arch x86_64 --bundle-dir ./boot-min-x86_64 --qemu-dir /usr/bin
+
 # 从源码构建 QEMU（当系统未提供所需版本/架构时）
 # 默认不安装系统依赖；首次构建可加 --deps 自动装依赖（需 sudo）
 ./build-qemu.sh --arch aarch64,loongarch64,riscv64,x86_64 --deps
 ```
 
-`--run-mode none` 或 static 模式中主动省略的动态运行不属于必需项缺失；
-严格模式只对选定但无法执行的测试判定失败。系统模拟测试若全部跳过，也会返回失败。
+工具链测试的 `--strict` 只要求执行所选模式的测试项。使用 `--run-mode none` 或 `static` 时，主动省略的运行项不算缺失。
+系统模拟测试若全部跳过会返回失败。加上 `--strict` 后，任何跳过或缺少内核关机消息的测试都会失败。
 批量构建会继续执行后续任务并汇总所有失败，最终只要有失败就返回非零退出码。
 Python 构建清单会保留每个请求的成功或失败结果，包括源码获取失败和不支持的构建方式。
 
@@ -435,13 +444,18 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 
 ### CI/CD
 
-项目包含三个 GitHub Actions 工作流：
+项目包含三个 GitHub Actions 工作流。
 
-- **`build.yml`**：构建 GCC 工具链，经 `test-toolchain.sh` 冒烟测试后发布到 GitHub Release
-- **`build-kernel-boot-bundles.yml`**：构建 BusyBox initramfs 和 Linux 内核，发布到 **Kernel Boot Bundles**（`latest-images`）
-- **`build-mini-kernel-boot-bundles.yml`**：用系统交叉编译器构建最小内核，经 QEMU 启动与关机验证后发布到 **Mini Kernel Boot Bundles**（`latest-mini-kernels`）
+- **`build.yml`** 构建 GCC 工具链，经 `test-toolchain.sh` 冒烟测试后发布到 `latest-toolchain`。
+- **`build-programs.yml`** 构建并发布目标程序和库到 `latest-programs`。
+- **`build-kernel-boot-bundles.yml`** 在 Ubuntu 26.04 上使用 `latest-toolchain` 的静态宿主工具链。每个架构只构建一次 BusyBox、CoreMark 和 initramfs，使用同一份 Linux 源码分别构建标准内核和最小内核。
+
+两种内核通过系统 QEMU 启动和关机测试后，分别发布到 **Kernel Boot Bundles**（`latest-images`）和 **Mini Kernel Boot Bundles**（`latest-mini-kernels`）。
+x86_64 冒烟测试使用 `qemu64`，启动包中的 `boot.sh` 默认使用 `Haswell`。
 
 两个镜像 Release 均发布每架构一个启动包，附 `VERSIONS.txt` 和 `SHA256SUMS.txt`。
+每个启动包的 `VERSIONS.txt` 记录 Linux、BusyBox、GCC、binutils、glibc 版本、CoreMark 和本仓库的提交号及构建时间。Release 里的同名文件汇总四个架构的记录。
+CI 使用 `--image-only`，保留 `vmlinux`、`config` 和 `System.map`。x86_64 另带 `bzImage`，aarch64 和 riscv64 另带 `Image`，loongarch64 直接启动 `vmlinux`。启动包不附带模块或重复的 `Image.gz`。
 两种内核均可通过 `/proc/config.gz` 查看配置。最小内核通过 `/dev/loop-control` 按需创建 loop 设备。
 
 | 类别 | 两种内核均内建 | 标准内核额外内建 |
@@ -453,7 +467,7 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 
 产物包含：
 - `cross-<arch>-linux-<libc>.tar.xz` — GCC 交叉编译工具链
-- `boot-<arch>.tar.gz` — Linux 内核与 initramfs 启动包。解压到 `boot-<arch>/`，包含 `boot.sh`、内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox` 和 `coremark`
+- `boot-<arch>.tar.gz` — Linux 内核与 initramfs 启动包。解压到 `boot-<arch>/`，包含 `boot.sh`、内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox`、`coremark` 和 `VERSIONS.txt`
 - `boot-min-<arch>.tar.gz` — 采用最小内核配置的 Linux 内核与 initramfs 启动包，解压到 `boot-min-<arch>/`
 
 在宿主机的 `PATH` 中准备好对应的 `qemu-system-<arch>`，解压任一启动包即可运行其中的 `boot.sh`。

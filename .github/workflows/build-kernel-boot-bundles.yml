@@ -7,117 +7,142 @@ on:
       - 'versions.env'
       - 'build-busybox.sh'
       - 'build-kernel.sh'
+      - 'build-mini-kernel.sh'
+      - 'configs/kernel/**'
       - 'lib.sh'
+      - 'test/test-qemu-run.sh'
       - '.github/workflows/build-kernel-boot-bundles.yml'
   pull_request:
     branches: [main, master]
   workflow_dispatch:
 
-jobs:
-  build-images:
-    runs-on: ubuntu-22.04
+defaults:
+  run:
+    shell: bash
 
+jobs:
+  prepare:
+    runs-on: ubuntu-26.04
+    outputs:
+      linux: ${{ steps.versions.outputs.linux }}
+      busybox: ${{ steps.versions.outputs.busybox }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Resolve build versions
+        id: versions
+        run: |
+          source ./versions.env
+          LINUX_VER=$(curl -fsSL --retry 3 https://www.kernel.org/releases.json | jq -er '.latest_stable.version')
+          [[ -n "$LINUX_VER" && -n "$BUSYBOX_VER" ]] || { echo "::error::缺少 Linux 或 BusyBox 版本"; exit 1; }
+          echo "linux=$LINUX_VER" >> "$GITHUB_OUTPUT"
+          echo "busybox=$BUSYBOX_VER" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: riscv64
-            target: riscv64-linux-gnu
+            qemu_pkg: qemu-system-riscv
           - arch: aarch64
-            target: aarch64-linux-gnu
+            qemu_pkg: qemu-system-arm
           - arch: x86_64
-            target: x86_64-linux-gnu
+            qemu_pkg: qemu-system-x86
           - arch: loongarch64
-            target: loongarch64-linux-gnu
+            qemu_pkg: qemu-system-misc
+    env:
+      ARCH: ${{ matrix.arch }}
+      LINUX_VER: ${{ needs.prepare.outputs.linux }}
+      BUSYBOX_VER: ${{ needs.prepare.outputs.busybox }}
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
 
-      - name: Install dependencies
+      - name: Install build dependencies and system QEMU
         run: |
           sudo apt-get update
-          ./install-prerequisites.sh
+          sudo apt-get install -y --no-install-recommends \
+            build-essential flex bison bc cpio bzip2 xz-utils lz4 zstd \
+            libssl-dev libelf-dev curl git file ${{ matrix.qemu_pkg }}
+          # 使用 apt 安装的 QEMU，避免 PATH 中的其他版本优先。
+          "/usr/bin/qemu-system-$ARCH" --version
 
-      - name: Cache toolchain
-        id: cache-toolchain
-        uses: actions/cache@v6
-        with:
-          path: cross-${{ matrix.target }}
-          key: toolchain-${{ matrix.arch }}-${{ hashFiles('build-toolchain-gcc.sh', 'lib.sh', 'prepare-gcc.sh', 'versions.env') }}
-
-      - name: Build toolchain (if not cached)
-        if: steps.cache-toolchain.outputs.cache-hit != 'true'
+      - name: Download release toolchain
         run: |
-          ./build-toolchain-gcc.sh \
-            --arch ${{ matrix.arch }} --libc glibc --clean
+          source ./lib.sh
+          target="$ARCH-linux-gnu"
+          archive="cross-$target.tar.xz"
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/latest-toolchain/$archive"
+          curl -fsSL --retry 3 -o "$archive.part" "$url"
+          mv "$archive.part" "$archive"
+          extract_source_archive "$archive" "cross-$target"
+          prefix="$PWD/cross-$target/bin/$target-"
+          "${prefix}gcc" --version
+          echo "CROSS_PREFIX=$prefix" >> "$GITHUB_ENV"
 
-      - name: Resolve build versions
+      - name: Build shared BusyBox initramfs and CoreMark
         run: |
-          # 内核：取 kernel.org 最新稳定发布版（仅拉取版本号 JSON，非执行远程脚本）
-          LINUX_VER=$(curl -sSL --retry 3 https://www.kernel.org/releases.json | jq -r '.latest_stable.version')
-          if [ -z "$LINUX_VER" ] || [ "$LINUX_VER" = "null" ]; then
-            echo "::error::无法获取最新稳定内核版本" >&2
-            exit 1
-          fi
-          # BusyBox：沿用脚本内置默认版本
-          # 从单一事实来源读取, 不再用正则刮 shell 脚本 (格式一改就静默取到 unknown)
-          BUSYBOX_VER=$(. ./versions.env >/dev/null 2>&1; echo "$BUSYBOX_VER")
-          # 不再 fallback 成 unknown: 静默的 unknown 会让"版本取不到"这件事
-          # 一路混进 release 说明而无人察觉 (build.yml 就是这么出的空版本表)
-          [ -n "$BUSYBOX_VER" ] || { echo "::error::versions.env 中 BUSYBOX_VER 为空"; exit 1; }
-          echo "LINUX_VER=$LINUX_VER" >> "$GITHUB_ENV"
-          echo "BUSYBOX_VER=$BUSYBOX_VER" >> "$GITHUB_ENV"
-          echo "内核最新稳定版: $LINUX_VER"
-          echo "BusyBox 版本: $BUSYBOX_VER"
-
-      - name: Build BusyBox (with CoreMark)
-        run: |
-          ./build-busybox.sh \
-            --arch ${{ matrix.arch }} --coremark \
-            --cross-compile ./cross-${{ matrix.target }}/bin/${{ matrix.target }}-
-
-      - name: Stage initramfs and programs
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          bundle="boot-$ARCH"
-          mkdir -p "$bundle"
-          cp -p "build-busybox-$ARCH/busybox" "$bundle/busybox"
-          cp -p "coremark-$ARCH" "$bundle/coremark"
-          cp "initrd-$ARCH.cpio" "$bundle/initrd.cpio"
+          ./build-busybox.sh --arch "$ARCH" --coremark --cross-compile "$CROSS_PREFIX"
+          cp -p "build-busybox-$ARCH/busybox" "busybox-$ARCH"
           source ./lib.sh
           clean_build_dir "build-busybox-$ARCH" "logs-busybox-$ARCH" true
 
-      - name: Build Linux Kernel
+      - name: Record build versions
         run: |
-          ./build-kernel.sh \
-            --arch ${{ matrix.arch }} \
-            --cross-compile ./cross-${{ matrix.target }}/bin/${{ matrix.target }}- \
-            --linux-ver "$LINUX_VER" \
-            --clean
+          # 使用实际下载的交叉工具链和目标 glibc 头文件，避免记录宿主机的版本。
+          gcc_ver=$("${CROSS_PREFIX}gcc" -dumpfullversion)
+          ld_ver=$("${CROSS_PREFIX}ld" -v)
+          glibc_ver=$("${CROSS_PREFIX}gcc" -dM -E -include features.h - </dev/null |
+            awk '$2 == "__GLIBC__" { major = $3 }
+                 $2 == "__GLIBC_MINOR__" { minor = $3 }
+                 END { if (major == "" || minor == "") exit 1; print major "." minor }')
+          coremark_commit=$(git -C "src-busybox-$ARCH/coremark" rev-parse HEAD)
+          {
+            echo "Repository   : $GITHUB_SHA"
+            echo "Linux kernel : $LINUX_VER"
+            echo "BusyBox      : $BUSYBOX_VER"
+            echo "CoreMark     : $coremark_commit"
+            echo "GCC          : $gcc_ver"
+            echo "binutils     : ${ld_ver##* }"
+            echo "glibc        : $glibc_ver"
+            echo "Built (UTC)  : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > VERSIONS.txt
 
-      - name: Package boot bundle
-        env:
-          ARCH: ${{ matrix.arch }}
+      - name: Build, test and package both kernels
         run: |
           source ./lib.sh
-          bundle="boot-$ARCH"
-          kernel="kernel-$ARCH"
-          cp "$kernel/"{vmlinux,config,System.map} "$bundle/"
-          for img in Image Image.gz bzImage zImage; do
-            if [ -f "$kernel/$img" ]; then
-              cp "$kernel/$img" "$bundle/"
+          for variant in boot boot-min; do
+            bundle="$variant-$ARCH"
+            config=()
+            if [[ "$variant" == boot-min ]]; then
+              config=(--defconfig "configs/kernel/${ARCH}_qemu_virt_min_defconfig")
             fi
-          done
-          write_qemu_boot_script "$ARCH" "$bundle"
-          for program in boot.sh busybox coremark; do
-            [ -x "$bundle/$program" ] || { echo "::error::$bundle/$program 缺少可执行权限"; exit 1; }
-          done
-          tar -czf "$bundle.tar.gz" "$bundle"
-          ls -lh "$bundle.tar.gz"
 
-      - name: Upload boot bundle
+            # 两次构建共享同一版本的干净源码，各自使用独立的 O= 和输出目录。
+            echo "::group::构建 $bundle"
+            ./build-kernel.sh --arch "$ARCH" --cross-compile "$CROSS_PREFIX" \
+              --linux-ver "$LINUX_VER" "${config[@]}" --image-only --clean \
+              --build-dir "build-$bundle" --log-dir "logs-$bundle" --output "$bundle"
+            echo "::endgroup::"
+
+            cp VERSIONS.txt "$bundle/"
+            cp "initrd-$ARCH.cpio" "$bundle/initrd.cpio"
+            cp -p "busybox-$ARCH" "$bundle/busybox"
+            cp -p "coremark-$ARCH" "$bundle/coremark"
+            write_qemu_boot_script "$ARCH" "$bundle"
+            for program in boot.sh busybox coremark; do
+              [[ -x "$bundle/$program" ]] || error "$bundle/$program 缺少可执行权限"
+            done
+
+            ./test/test-qemu-run.sh --arch "$ARCH" --qemu-dir /usr/bin \
+              --bundle-dir "$bundle" --timeout 120 --verbose --strict
+            tar -czf "$bundle.tar.gz" "$bundle"
+          done
+
+      - name: Upload standard boot bundle
         uses: actions/upload-artifact@v7
         with:
           path: boot-${{ matrix.arch }}.tar.gz
@@ -125,98 +150,93 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Save version info (once)
-        if: matrix.arch == 'riscv64'
-        run: |
-          mkdir -p versioninfo
-          printf 'KERNEL_VER=%s\nBUSYBOX_VER=%s\n' "$LINUX_VER" "$BUSYBOX_VER" > versioninfo/versions.txt
-          cat versioninfo/versions.txt
-
-      - name: Upload version info (once)
-        if: matrix.arch == 'riscv64'
+      - name: Upload mini boot bundle
         uses: actions/upload-artifact@v7
         with:
-          name: versions
-          path: versioninfo/versions.txt
+          path: boot-min-${{ matrix.arch }}.tar.gz
+          archive: false
+          if-no-files-found: error
           retention-days: 7
 
   release:
-    needs: build-images
-    runs-on: ubuntu-22.04
+    needs: [prepare, build]
+    runs-on: ubuntu-26.04
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
       contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - prefix: boot
+            tag: latest-images
+            title: Kernel Boot Bundles
+            kernel: 标准内核
+          - prefix: boot-min
+            tag: latest-mini-kernels
+            title: Mini Kernel Boot Bundles
+            kernel: 最小内核
+    env:
+      LINUX_VER: ${{ needs.prepare.outputs.linux }}
+      BUSYBOX_VER: ${{ needs.prepare.outputs.busybox }}
 
     steps:
-      - name: Download all artifacts
-        uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@v8
         with:
-          path: artifacts/
+          # 精确匹配架构，避免 boot-* 同时下载 boot-min 的启动包。
+          pattern: '${{ matrix.prefix }}-{riscv64,aarch64,x86_64,loongarch64}.tar.gz'
+          path: release/
           merge-multiple: true
 
-      - name: Load versions
-        run: |
-          f=artifacts/versions.txt
-          # 缺文件就失败, 不再填 unknown: 静默的 unknown 会让"版本没传过来"
-          # 一路混进 release 说明而无人察觉
-          [ -f "$f" ] || { echo "::error::缺少 $f, 无法确定构建使用的版本"; exit 1; }
-          echo "::group::构建使用的版本"
-          cat "$f"
-          echo "::endgroup::"
-          cat "$f" >> "$GITHUB_ENV"
-
       - name: Prepare release files
+        env:
+          PREFIX: ${{ matrix.prefix }}
         run: |
-          mkdir -p release
-          cp artifacts/boot-*.tar.gz release/
-          # 版本说明文件（一并纳入 SHA256SUMS）
-          {
-            echo "Linux kernel : ${KERNEL_VER:-unknown} (最新稳定发布版)"
-            echo "BusyBox      : ${BUSYBOX_VER:-unknown}"
-            echo "CoreMark     : master (git 最新)"
-            echo "Built (UTC)  : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          } > release/VERSIONS.txt
-          ( cd release && sha256sum -- boot-*.tar.gz VERSIONS.txt > SHA256SUMS.txt )
-          echo "=== Release files ==="
-          ls -lh release/
+          cd release
+          # 汇总各架构的实际版本，任一启动包或版本文件缺失都会使发布失败。
+          for arch in riscv64 aarch64 x86_64 loongarch64; do
+            bundle="$PREFIX-$arch"
+            echo "[$bundle]"
+            tar -xOzf "$bundle.tar.gz" "$bundle/VERSIONS.txt"
+            echo
+          done > VERSIONS.txt
+          sha256sum -- *.tar.gz VERSIONS.txt > SHA256SUMS.txt
 
-      - name: Create or Update Release
+      - name: Create or update release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: latest-images
-          name: "Kernel Boot Bundles"
+          tag_name: ${{ matrix.tag }}
+          name: ${{ matrix.title }}
           body: |
-            ## Kernel Boot Bundles
+            ## ${{ matrix.title }}
 
-            每个架构发布一个 Linux 内核与 initramfs 启动包。
+            每个架构发布一个${{ matrix.kernel }}与 initramfs 启动包。
+            使用本仓库 `latest-toolchain` 的 glibc 工具链构建，经 Ubuntu 26.04 系统 QEMU 启动与关机验证。
 
             ### 构建版本
             | 组件 | 版本 |
             |------|------|
-            | Linux Kernel | `${{ env.KERNEL_VER }}` (最新稳定发布版) |
+            | Linux Kernel | `${{ env.LINUX_VER }}` (最新稳定发布版) |
             | BusyBox | `${{ env.BUSYBOX_VER }}` |
-            | CoreMark | `master` (git 最新, initrd 内置 /root/coremark) |
+            | CoreMark | 具体提交见各架构的 `VERSIONS.txt`，initrd 内置 `/root/coremark` |
 
             ### 发布附件
             | 文件 | 说明 |
             |------|------|
-            | `boot-<arch>.tar.gz` | 解压到 `boot-<arch>/`，包含 `boot.sh`、内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox` 和 `coremark` |
+            | `${{ matrix.prefix }}-<arch>.tar.gz` | 解压到 `${{ matrix.prefix }}-<arch>/`，包含 `boot.sh`、内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox`、`coremark` 和 `VERSIONS.txt` |
             | `SHA256SUMS.txt` | 启动包和版本说明的 SHA256 校验和 |
-            | `VERSIONS.txt` | 内核、BusyBox 与 CoreMark 版本及构建时间 |
+            | `VERSIONS.txt` | 各架构的工具链、内核、BusyBox 版本、CoreMark 和仓库提交及构建时间 |
 
             ### 启动示例
             在安装了对应架构 QEMU 的宿主机上解压，运行 `./boot.sh` 进入交互 shell，或传入命令让客户机执行后关机。
             ```bash
-            tar -xzf boot-riscv64.tar.gz
-            ./boot-riscv64/boot.sh 'uname -a'
+            tar -xzf ${{ matrix.prefix }}-riscv64.tar.gz
+            ./${{ matrix.prefix }}-riscv64/boot.sh 'uname -a'
             ```
 
             ### 支持架构
             riscv64, aarch64, x86_64, loongarch64
-          files: |
-            release/boot-*.tar.gz
-            release/VERSIONS.txt
-            release/SHA256SUMS.txt
+          files: release/*
           overwrite_files: true
           make_latest: false
           prerelease: false
