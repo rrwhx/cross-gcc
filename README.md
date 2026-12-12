@@ -22,7 +22,7 @@
 | `build-target-libs.sh` | 交叉编译目标平台第三方库（zlib, zstd, lz4, snappy, jemalloc 等） |
 | `build-packages.py` | 按包配方构建目标平台或本机的第三方库和程序 |
 | `build-busybox.sh` | 交叉编译 BusyBox 并生成 initramfs |
-| `build-kernel.sh` | 交叉编译 Linux 内核 |
+| `build-kernel.sh` | 交叉编译 Linux 内核和模块，可导出外部模块开发环境 |
 | `build-mini-kernel.sh` | 生成最小内核配置并构建，支持仅生成配置 |
 | `build-toolchain-gcc-batch.sh` | 批量构建多架构 × 多 libc 组合 |
 | `lib.sh` | 公共函数库（下载、git 克隆、日志、构建辅助） |
@@ -35,6 +35,7 @@
 | `run-build-presets.sh` | 执行原生及多版本交叉 GCC/LLVM 构建配方 |
 | `test-toolchain.sh` | 工具链冒烟测试：编译 C/C++/Fortran 并经 qemu-user 运行 |
 | `test/test-qemu-run.sh` | QEMU 系统模拟冒烟测试：启动内核 + initramfs |
+| `test/test-kernel-packages.sh` | 测试两种启动包、模块依赖及外部模块的编译、加载和卸载 |
 | `build-qemu.sh` | 从源码构建 QEMU（系统模拟 + 用户态模拟），供测试脚本使用 |
 
 `run-build-presets.sh` 按 GCC、LLVM 分组执行，各组先构建 native 工具链，再构建交叉工具链。
@@ -153,9 +154,15 @@ LLVM 批量入口每次只接受一个版本，可同时构建多个架构。构
 # 只构建启动需要的镜像和调试文件
 ./build-kernel.sh --arch riscv64 --image-only --output ./kernel-riscv64 \
     --toolchain-dir ./cross-riscv64-linux-gnu --target riscv64-linux-gnu
+
+# 同时构建启动镜像、内核模块和外部模块开发环境
+./build-kernel.sh --arch riscv64 --with-headers --output ./linux-riscv64 \
+    --toolchain-dir ./cross-riscv64-linux-gnu --target riscv64-linux-gnu
 ```
 
-`--image-only` 保留内核配置，指定镜像目标并跳过模块安装。省略该选项时仍执行完整构建，按配置编译并安装模块。
+默认完整构建，按配置安装模块。`--image-only` 仅构建指定镜像和调试文件，与 `--with-headers` 互斥。
+`--with-headers` 需要 `CONFIG_MODULES=y`、内核脚本 `scripts/package/install-extmod-build` 和尚无 `build/` 子目录的输出目录。
+该模式导出 `build/` 并安装未压缩的 `.ko`，方便 BusyBox 解析依赖。请安装 `kmod` 生成依赖索引。
 
 #### 5. 交叉编译第三方库
 
@@ -428,7 +435,11 @@ Flang 的部分源文件编译时占用数 GB 内存；16 GB 内存的机器建�
 ./test/test-qemu-run.sh --arch riscv64,aarch64 --qemu-dir ./qemu-install/bin
 
 # 直接测试单个已解压的启动包
-./test/test-qemu-run.sh --arch x86_64 --bundle-dir ./boot-min-x86_64 --qemu-dir /usr/bin
+./test/test-qemu-run.sh --arch x86_64 --bundle-dir ./linux-min-x86_64 --qemu-dir /usr/bin
+
+# 当前目录放齐同架构四个 tar.gz 发布包，按 CI 流程验证
+./test/test-kernel-packages.sh --arch riscv64 --qemu-dir /usr/bin \
+    --cross-compile ./cross-riscv64-linux-gnu/bin/riscv64-linux-gnu-
 
 # 从源码构建 QEMU（当系统未提供所需版本/架构时）
 # 默认不安装系统依赖；首次构建可加 --deps 自动装依赖（需 sudo）
@@ -446,17 +457,25 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 
 项目包含三个 GitHub Actions 工作流。
 
-- **`build.yml`** 构建 GCC 工具链，经 `test-toolchain.sh` 冒烟测试后发布到 `latest-toolchain`。
+- **`build.yml`** 构建 GCC 交叉编译工具链 `cross-<arch>-linux-<libc>.tar.xz`，经 `test-toolchain.sh` 冒烟测试后发布到 `latest-toolchain`。
 - **`build-programs.yml`** 构建并发布目标程序和库到 `latest-programs`。
-- **`build-kernel-boot-bundles.yml`** 在 Ubuntu 26.04 上使用 `latest-toolchain` 的静态宿主工具链。每个架构只构建一次 BusyBox、CoreMark 和 initramfs，使用同一份 Linux 源码分别构建标准内核和最小内核。
+- **`build-kernel-boot-bundles.yml`** 在 Ubuntu 26.04 上用 `latest-toolchain` 构建并测试内核发布包。每个架构的两种内核共用 Linux 源码、BusyBox、CoreMark 和 initramfs。
 
-两种内核通过系统 QEMU 启动和关机测试后，分别发布到 **Kernel Boot Bundles**（`latest-images`）和 **Mini Kernel Boot Bundles**（`latest-mini-kernels`）。
-x86_64 冒烟测试使用 `qemu64`，启动包中的 `boot.sh` 默认使用 `Haswell`。
+#### Linux 内核发布包
 
-两个镜像 Release 均发布每架构一个启动包，附 `VERSIONS.txt` 和 `SHA256SUMS.txt`。
-每个启动包的 `VERSIONS.txt` 记录 Linux、BusyBox、GCC、binutils、glibc 版本、CoreMark 和本仓库的提交号及构建时间。Release 里的同名文件汇总四个架构的记录。
-CI 使用 `--image-only`，保留 `vmlinux`、`config` 和 `System.map`。x86_64 另带 `bzImage`，aarch64 和 riscv64 另带 `Image`，loongarch64 直接启动 `vmlinux`。启动包不附带模块或重复的 `Image.gz`。
-两种内核均可通过 `/proc/config.gz` 查看配置。最小内核通过 `/dev/loop-control` 按需创建 loop 设备。
+`latest-images` 的标准内核分为三个包，可按需解压到同一目录。`latest-mini-kernels` 的最小内核关闭模块支持，只发布启动包。
+
+| 文件 | 解压位置 | 内容 |
+|---|---|---|
+| `linux-image-<arch>.tar.gz` | `linux-<arch>/` | 标准内核、`boot.sh`、`config`、`System.map`、`initrd.cpio`、`busybox` 和 `coremark` |
+| `linux-headers-<arch>.tar.gz` | `linux-<arch>/build/` | Kbuild、内核头文件、生成文件、`.config`、`Module.symvers` 和宿主机工具 |
+| `linux-modules-<arch>.tar.gz` | `linux-<arch>/lib/modules/<kernel.release>/` | 内核配置中选为 `=m` 的模块和依赖索引 |
+| `linux-image-min-<arch>.tar.gz` | `linux-min-<arch>/` | 最小内核及与标准版相同的启动脚本和用户空间 |
+
+- 组合使用标准版的三个包时，请核对各包 `VERSIONS.txt` 中的构建标识、内核发行版本和配置 SHA256。Release 附四个架构的版本汇总和 `SHA256SUMS.txt`。
+- CI 通过 `INSTALL_MOD_STRIP=1` 执行 `--strip-debug`，保留加载所需的符号和重定位信息。本地可在构建命令前加同一环境变量。
+- 两种镜像均保留 `vmlinux`。x86_64 启动 `bzImage`，aarch64 和 riscv64 启动 `Image`，loongarch64 直接启动 `vmlinux`。
+- 可从 `/proc/config.gz` 查看配置。最小内核通过 `/dev/loop-control` 按需创建 loop 设备。
 
 | 类别 | 两种内核均内建 | 标准内核额外内建 |
 |---|---|---|
@@ -465,17 +484,43 @@ CI 使用 `--image-only`，保留 `vmlinux`、`config` 和 `System.map`。x86_64
 | 网络 | packet socket、TUN/TAP | E1000/E1000E、veth、网桥、802.1Q VLAN、TCP 套接字诊断 |
 | 系统 | Zstd 压缩的 initramfs、System V IPC、POSIX 消息队列、`binfmt_misc` | PCIe 热插拔、PCI pvpanic |
 
-产物包含：
-- `cross-<arch>-linux-<libc>.tar.xz` — GCC 交叉编译工具链
-- `boot-<arch>.tar.gz` — Linux 内核与 initramfs 启动包。解压到 `boot-<arch>/`，包含 `boot.sh`、内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox`、`coremark` 和 `VERSIONS.txt`
-- `boot-min-<arch>.tar.gz` — 采用最小内核配置的 Linux 内核与 initramfs 启动包，解压到 `boot-min-<arch>/`
+#### 启动和模块开发
 
-在宿主机的 `PATH` 中准备好对应的 `qemu-system-<arch>`，解压任一启动包即可运行其中的 `boot.sh`。
-脚本从自身所在目录加载镜像。无参数时进入交互 shell，传入命令时由客户机的 `/init` 执行后关机。
+将 `qemu-system-<arch>` 放入 `PATH`。运行 `boot.sh` 可进入交互 shell，传入命令则执行后关机。
+x86_64 的 `boot.sh` 默认使用 `Haswell`，`test-qemu-run.sh` 使用 `qemu64`。
 
 ```bash
-tar -xzf boot-min-riscv64.tar.gz
-./boot-min-riscv64/boot.sh
-./boot-min-riscv64/boot.sh 'uname -a'
-./boot-min-riscv64/boot.sh /root/coremark
+tar -xzf linux-image-riscv64.tar.gz
+./linux-riscv64/boot.sh 'uname -a'
+
+tar -xzf linux-image-min-riscv64.tar.gz
+./linux-min-riscv64/boot.sh
+./linux-min-riscv64/boot.sh /root/coremark
+```
+
+编译外部模块只需 headers 包和交叉工具链，`my-module/` 中应有 `Kbuild` 或 `Makefile`。
+开发包中的 `modpost`、`fixdep` 等工具面向 Linux x86_64 宿主机，需要兼容的 glibc，部分还需要 libelf。
+
+```bash
+tar -xzf linux-headers-riscv64.tar.gz
+tar -xJf cross-riscv64-linux-gnu.tar.xz
+make -C "$PWD/linux-riscv64/build" ARCH=riscv \
+    CROSS_COMPILE="$PWD/cross-riscv64-linux-gnu/bin/riscv64-linux-gnu-" \
+    M="$PWD/my-module" modules
+```
+
+`ARCH` 使用内核架构名，riscv64、aarch64、loongarch64、x86_64 分别对应 `riscv`、`arm64`、`loongarch`、`x86`。
+
+要在客户机使用内核自带模块，可将 modules 包中的 `lib/modules/` 加入 initramfs，启动后运行 `depmod -a` 再用 `modprobe` 加载。
+
+```bash
+(
+    set -e
+    test_dir=$(mktemp -d)
+    tar -xzf linux-image-riscv64.tar.gz -C "$test_dir"
+    tar -xzf linux-modules-riscv64.tar.gz -C "$test_dir"
+    cd "$test_dir/linux-riscv64"
+    find lib | cpio -o -H newc >> initrd.cpio
+    ./boot.sh
+)
 ```

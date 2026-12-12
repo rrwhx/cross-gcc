@@ -1,4 +1,4 @@
-name: Build Kernel Boot Bundles
+name: Build Linux Kernel Packages
 
 on:
   push:
@@ -10,6 +10,7 @@ on:
       - 'build-mini-kernel.sh'
       - 'configs/kernel/**'
       - 'lib.sh'
+      - 'test/test-kernel-packages.sh'
       - 'test/test-qemu-run.sh'
       - '.github/workflows/build-kernel-boot-bundles.yml'
   pull_request:
@@ -66,7 +67,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential flex bison bc cpio bzip2 xz-utils lz4 zstd \
-            libssl-dev libelf-dev curl git file ${{ matrix.qemu_pkg }}
+            libssl-dev libelf-dev kmod curl git file ${{ matrix.qemu_pkg }}
           # 使用 apt 安装的 QEMU，避免 PATH 中的其他版本优先。
           "/usr/bin/qemu-system-$ARCH" --version
 
@@ -92,6 +93,7 @@ jobs:
 
       - name: Record build versions
         run: |
+          source ./lib.sh
           # 使用实际下载的交叉工具链和目标 glibc 头文件，避免记录宿主机的版本。
           gcc_ver=$("${CROSS_PREFIX}gcc" -dumpfullversion)
           ld_ver=$("${CROSS_PREFIX}ld" -v)
@@ -101,59 +103,98 @@ jobs:
                  END { if (major == "" || minor == "") exit 1; print major "." minor }')
           coremark_commit=$(git -C "src-busybox-$ARCH/coremark" rev-parse HEAD)
           {
-            echo "Repository   : $GITHUB_SHA"
-            echo "Linux kernel : $LINUX_VER"
-            echo "BusyBox      : $BUSYBOX_VER"
-            echo "CoreMark     : $coremark_commit"
-            echo "GCC          : $gcc_ver"
-            echo "binutils     : ${ld_ver##* }"
-            echo "glibc        : $glibc_ver"
-            echo "Built (UTC)  : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Repository     : $GITHUB_SHA"
+            echo "Build ID       : $GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+            echo "Target         : $ARCH-linux-gnu"
+            echo "Kernel arch    : $(kernel_arch_name "$ARCH")"
+            echo "Linux kernel   : $LINUX_VER"
+            echo "BusyBox        : $BUSYBOX_VER"
+            echo "CoreMark       : $coremark_commit"
+            echo "GCC            : $gcc_ver"
+            echo "binutils       : ${ld_ver##* }"
+            echo "glibc          : $glibc_ver"
+            echo "Built (UTC)    : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } > VERSIONS.txt
 
-      - name: Build, test and package both kernels
+      - name: Build and package both kernels
+        env:
+          INSTALL_MOD_STRIP: '1'
         run: |
           source ./lib.sh
-          for variant in boot boot-min; do
-            bundle="$variant-$ARCH"
-            config=()
-            if [[ "$variant" == boot-min ]]; then
-              config=(--defconfig "configs/kernel/${ARCH}_qemu_virt_min_defconfig")
+          for variant in standard minimal; do
+            suffix=""
+            options=(--with-headers)
+            if [[ "$variant" == minimal ]]; then
+              suffix=-min
+              options=(--image-only --defconfig "configs/kernel/${ARCH}_qemu_virt_min_defconfig")
             fi
+            bundle="linux$suffix-$ARCH"
+            image="linux-image$suffix-$ARCH.tar.gz"
 
             # 两次构建共享同一版本的干净源码，各自使用独立的 O= 和输出目录。
             echo "::group::构建 $bundle"
             ./build-kernel.sh --arch "$ARCH" --cross-compile "$CROSS_PREFIX" \
-              --linux-ver "$LINUX_VER" "${config[@]}" --image-only --clean \
+              --linux-ver "$LINUX_VER" "${options[@]}" \
               --build-dir "build-$bundle" --log-dir "logs-$bundle" --output "$bundle"
             echo "::endgroup::"
 
-            cp VERSIONS.txt "$bundle/"
+            release=$(<"build-$bundle/include/config/kernel.release")
+            [[ -n "$release" ]] || error "$bundle 缺少内核发行版本"
+            clean_build_dir "build-$bundle" "logs-$bundle" true
+            config_sha=$(sha256sum "$bundle/config" | cut -d' ' -f1)
+            {
+              cat VERSIONS.txt
+              echo "Kernel release : $release"
+              echo "Config SHA256  : $config_sha"
+            } > "$bundle/VERSIONS.txt"
             cp "initrd-$ARCH.cpio" "$bundle/initrd.cpio"
             cp -p "busybox-$ARCH" "$bundle/busybox"
             cp -p "coremark-$ARCH" "$bundle/coremark"
             write_qemu_boot_script "$ARCH" "$bundle"
-            for program in boot.sh busybox coremark; do
-              [[ -x "$bundle/$program" ]] || error "$bundle/$program 缺少可执行权限"
-            done
 
-            ./test/test-qemu-run.sh --arch "$ARCH" --qemu-dir /usr/bin \
-              --bundle-dir "$bundle" --timeout 120 --verbose --strict
-            tar -czf "$bundle.tar.gz" "$bundle"
+            # 三个包可以解压到同一目录，互不覆盖文件。
+            tar -czf "$image" --exclude="$bundle/build" --exclude="$bundle/lib" "$bundle"
+            if [[ "$variant" == standard ]]; then
+              modules="$bundle/lib/modules/$release"
+              cp "$bundle/VERSIONS.txt" "$bundle/build/"
+              cp "$bundle/VERSIONS.txt" "$modules/"
+              tar -czf "linux-headers-$ARCH.tar.gz" "$bundle/build"
+              tar -czf "linux-modules-$ARCH.tar.gz" "$modules"
+            fi
           done
 
-      - name: Upload standard boot bundle
+      - name: Test standalone images and load an external module
+        run: |
+          ./test/test-kernel-packages.sh --arch "$ARCH" --cross-compile "$CROSS_PREFIX" --qemu-dir /usr/bin
+
+      - name: Upload standard kernel image
         uses: actions/upload-artifact@v7
         with:
-          path: boot-${{ matrix.arch }}.tar.gz
+          path: linux-image-${{ matrix.arch }}.tar.gz
           archive: false
           if-no-files-found: error
           retention-days: 7
 
-      - name: Upload mini boot bundle
+      - name: Upload kernel headers
         uses: actions/upload-artifact@v7
         with:
-          path: boot-min-${{ matrix.arch }}.tar.gz
+          path: linux-headers-${{ matrix.arch }}.tar.gz
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload kernel modules
+        uses: actions/upload-artifact@v7
+        with:
+          path: linux-modules-${{ matrix.arch }}.tar.gz
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload minimal kernel image
+        uses: actions/upload-artifact@v7
+        with:
+          path: linux-image-min-${{ matrix.arch }}.tar.gz
           archive: false
           if-no-files-found: error
           retention-days: 7
@@ -168,14 +209,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - prefix: boot
+          - suffix: ''
+            packages: '{image,headers,modules}'
             tag: latest-images
-            title: Kernel Boot Bundles
-            kernel: 标准内核
-          - prefix: boot-min
+            title: Linux Kernel Packages
+            notes: |
+              同架构的三个包可按需解压到同一个目录。请核对各包的 `VERSIONS.txt`，使用同一次构建的产物。
+
+              - `linux-headers-<arch>.tar.gz` 提供 `linux-<arch>/build/`，已在 Linux x86_64 宿主机上交叉编译外部模块，并在 QEMU 中验证加载和卸载。
+              - `linux-modules-<arch>.tar.gz` 提供 `linux-<arch>/lib/modules/<kernel.release>/` 下的模块及依赖索引，需自行放入客户机。
+          - suffix: '-min'
+            packages: image-min
             tag: latest-mini-kernels
-            title: Mini Kernel Boot Bundles
-            kernel: 最小内核
+            title: Mini Linux Kernel Images
+            notes: 最小内核关闭了模块支持，每个架构仅发布启动包。
     env:
       LINUX_VER: ${{ needs.prepare.outputs.linux }}
       BUSYBOX_VER: ${{ needs.prepare.outputs.busybox }}
@@ -183,21 +230,31 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          # 精确匹配架构，避免 boot-* 同时下载 boot-min 的启动包。
-          pattern: '${{ matrix.prefix }}-{riscv64,aarch64,x86_64,loongarch64}.tar.gz'
+          # 精确匹配架构，避免标准镜像同时匹配到 image-min。
+          pattern: 'linux-${{ matrix.packages }}-{riscv64,aarch64,x86_64,loongarch64}.tar.gz'
           path: release/
           merge-multiple: true
 
       - name: Prepare release files
         env:
-          PREFIX: ${{ matrix.prefix }}
+          SUFFIX: ${{ matrix.suffix }}
         run: |
           cd release
-          # 汇总各架构的实际版本，任一启动包或版本文件缺失都会使发布失败。
+          # 任一架构缺包或混用了不同批次的包都不能发布。
           for arch in riscv64 aarch64 x86_64 loongarch64; do
-            bundle="$PREFIX-$arch"
+            bundle="linux$SUFFIX-$arch"
+            versions=$(tar -xOzf "linux-image$SUFFIX-$arch.tar.gz" "$bundle/VERSIONS.txt")
+            [[ -n "$versions" ]] || { echo "::error::$bundle 缺少版本信息" >&2; exit 1; }
+            if [[ -z "$SUFFIX" ]]; then
+              headers=$(tar -xOzf "linux-headers-$arch.tar.gz" "$bundle/build/VERSIONS.txt")
+              modules=$(tar -xOzf "linux-modules-$arch.tar.gz" --wildcards "$bundle/lib/modules/*/VERSIONS.txt")
+              [[ "$versions" == "$headers" && "$versions" == "$modules" ]] || {
+                echo "::error::$arch 三个包的构建信息不一致" >&2
+                exit 1
+              }
+            fi
             echo "[$bundle]"
-            tar -xOzf "$bundle.tar.gz" "$bundle/VERSIONS.txt"
+            echo "$versions"
             echo
           done > VERSIONS.txt
           sha256sum -- *.tar.gz VERSIONS.txt > SHA256SUMS.txt
@@ -210,8 +267,7 @@ jobs:
           body: |
             ## ${{ matrix.title }}
 
-            每个架构发布一个${{ matrix.kernel }}与 initramfs 启动包。
-            使用本仓库 `latest-toolchain` 的 glibc 工具链构建，经 Ubuntu 26.04 系统 QEMU 启动与关机验证。
+            使用本仓库 `latest-toolchain` 的 glibc 工具链构建，启动包经 Ubuntu 26.04 系统 QEMU 启动与关机验证。
 
             ### 构建版本
             | 组件 | 版本 |
@@ -223,15 +279,17 @@ jobs:
             ### 发布附件
             | 文件 | 说明 |
             |------|------|
-            | `${{ matrix.prefix }}-<arch>.tar.gz` | 解压到 `${{ matrix.prefix }}-<arch>/`，包含 `boot.sh`、内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox`、`coremark` 和 `VERSIONS.txt` |
-            | `SHA256SUMS.txt` | 启动包和版本说明的 SHA256 校验和 |
-            | `VERSIONS.txt` | 各架构的工具链、内核、BusyBox 版本、CoreMark 和仓库提交及构建时间 |
+            | `linux-image${{ matrix.suffix }}-<arch>.tar.gz` | 解压到 `linux${{ matrix.suffix }}-<arch>/`，包含 `boot.sh`、内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox`、`coremark` 和 `VERSIONS.txt` |
+            | `SHA256SUMS.txt` | 全部发布包和版本说明的 SHA256 校验和 |
+            | `VERSIONS.txt` | 各架构的构建标识、内核发行版本、配置 SHA256、工具链、BusyBox、CoreMark 和仓库提交及构建时间 |
+
+            ${{ matrix.notes }}
 
             ### 启动示例
             在安装了对应架构 QEMU 的宿主机上解压，运行 `./boot.sh` 进入交互 shell，或传入命令让客户机执行后关机。
             ```bash
-            tar -xzf ${{ matrix.prefix }}-riscv64.tar.gz
-            ./${{ matrix.prefix }}-riscv64/boot.sh 'uname -a'
+            tar -xzf linux-image${{ matrix.suffix }}-riscv64.tar.gz
+            ./linux${{ matrix.suffix }}-riscv64/boot.sh 'uname -a'
             ```
 
             ### 支持架构

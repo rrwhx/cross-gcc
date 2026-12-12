@@ -480,6 +480,18 @@ configure_kernel_builtins() {
     done
 }
 
+# 内核和外部模块必须使用相同的 Kbuild 架构名。
+kernel_arch_name() {
+    case "$1" in
+        riscv64|riscv32)         echo riscv ;;
+        aarch64)                 echo arm64 ;;
+        x86_64|i686)             echo x86 ;;
+        loongarch64|loongarch32) echo loongarch ;;
+        mips*)                   echo mips ;;
+        *)                       echo "$1" ;;
+    esac
+}
+
 # 构建目标与 QEMU 加载的镜像名保持一致。
 kernel_image_name() {
     case "$1" in

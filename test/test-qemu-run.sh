@@ -67,7 +67,7 @@ usage() {
 示例:
   $(basename "$0")                          # 测试所有架构
   $(basename "$0") --arch riscv64,aarch64          # 仅测试指定架构
-  $(basename "$0") --arch x86_64 --bundle-dir ./boot-min-x86_64
+  $(basename "$0") --arch x86_64 --bundle-dir ./linux-min-x86_64
   $(basename "$0") --images-dir ./release   # 指定产物目录
   $(basename "$0") --verbose --arch riscv64        # 调试模式查看输出
 EOF
