@@ -55,7 +55,7 @@ export TMPDIR="$check"
 
 for suffix in "" -min; do
     bundle="$check/linux$suffix-$ARCH"
-    tar -xzf "linux-image$suffix-$ARCH.tar.gz" -C "$check"
+    tar -xzf "linux-$ARCH-image$suffix.tar.gz" -C "$check"
     for file in boot/config boot/vmlinux boot/System.map manifests/image.txt; do
         [[ -s "$bundle/$file" ]] || error "$bundle 缺少 $file"
     done
@@ -73,7 +73,7 @@ for suffix in "" -min; do
 done
 
 # 用解压出的开发包交叉编译，检查宿主机工具和符号表。
-tar -xzf "linux-headers-$ARCH.tar.gz" -C "$check"
+tar -xzf "linux-$ARCH-headers.tar.gz" -C "$check"
 bundle="$check/linux-$ARCH"
 headers="$bundle/build"
 release=$(<"$headers/include/config/kernel.release")
@@ -96,7 +96,7 @@ make -C "$headers" ARCH="$(kernel_arch_name "$ARCH")" CROSS_COMPILE="$CROSS_COMP
 vermagic=$(modinfo -F vermagic "$check/example/example.ko")
 [[ "${vermagic%% *}" == "$release" ]] || error "外部模块的内核版本不匹配"
 
-tar -xzf "linux-modules-$ARCH.tar.gz" -C "$check"
+tar -xzf "linux-$ARCH-modules.tar.gz" -C "$check"
 modules="$bundle/lib/modules/$release"
 [[ -s "$modules/modules.dep" && -s "$modules/modules.order" ]] || error "缺少模块依赖或列表"
 [[ ! -L "$modules/build" ]] || error "模块包残留构建目录链接"

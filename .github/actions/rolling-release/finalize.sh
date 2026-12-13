@@ -5,8 +5,9 @@ set -euo pipefail
 case "$TAG" in
     latest-toolchain)    managed='^cross-[a-z0-9_]+-(linux-(gnu|musl)|unknown-elf)\.tar\.xz$' ;;
     latest-programs)     managed='^(programs-[a-z0-9_]+-linux-(gnu|musl)|[a-z0-9_]+-programs)\.tar\.gz$' ;;
-    latest-images)       managed='^(linux-(image|headers|modules)|boot)-[a-z0-9_]+\.tar\.gz$' ;;
-    latest-mini-kernels) managed='^(linux-image-min|boot-min)-[a-z0-9_]+\.tar\.gz$' ;;
+    # 旧命名仅用于清理已发布的附件。
+    latest-images)       managed='^(linux-[a-z0-9_]+-(image|headers|modules)|(linux-(image|headers|modules)|boot)-[a-z0-9_]+)\.tar\.gz$' ;;
+    latest-mini-kernels) managed='^(linux-[a-z0-9_]+-image-min|(linux-image-min|boot-min)-[a-z0-9_]+)\.tar\.gz$' ;;
     *) echo "::error::未知的滚动发布标签: $TAG"; exit 1 ;;
 esac
 [[ "$RELEASE_ID" =~ ^[0-9]+$ ]] || { echo "::error::缺少发布 ID"; exit 1; }

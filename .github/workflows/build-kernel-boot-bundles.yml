@@ -130,7 +130,7 @@ jobs:
               options=(--image-only --defconfig "configs/kernel/${ARCH}_qemu_virt_min_defconfig")
             fi
             bundle="linux$suffix-$ARCH"
-            image="linux-image$suffix-$ARCH.tar.gz"
+            image="linux-$ARCH-image$suffix.tar.gz"
 
             # 两次构建共享同一版本的干净源码，各自使用独立的 O= 和输出目录。
             echo "::group::构建 $bundle"
@@ -159,8 +159,8 @@ jobs:
               mv "$bundle/boot/"{build,lib} "$bundle/"
               cp "$bundle/manifests/"{image,headers}.txt
               cp "$bundle/manifests/"{image,modules}.txt
-              tar -czf "linux-headers-$ARCH.tar.gz" "$bundle/build" "$bundle/manifests/headers.txt"
-              tar -czf "linux-modules-$ARCH.tar.gz" "$bundle/lib/modules/$release" "$bundle/manifests/modules.txt"
+              tar -czf "linux-$ARCH-headers.tar.gz" "$bundle/build" "$bundle/manifests/headers.txt"
+              tar -czf "linux-$ARCH-modules.tar.gz" "$bundle/lib/modules/$release" "$bundle/manifests/modules.txt"
             fi
             tar -czf "$image" "$bundle/boot.sh" "$bundle/boot" "$bundle/bin" "$bundle/manifests/image.txt"
           done
@@ -172,7 +172,7 @@ jobs:
       - name: Upload standard kernel image
         uses: actions/upload-artifact@v7
         with:
-          path: linux-image-${{ matrix.arch }}.tar.gz
+          path: linux-${{ matrix.arch }}-image.tar.gz
           archive: false
           if-no-files-found: error
           retention-days: 7
@@ -180,7 +180,7 @@ jobs:
       - name: Upload kernel headers
         uses: actions/upload-artifact@v7
         with:
-          path: linux-headers-${{ matrix.arch }}.tar.gz
+          path: linux-${{ matrix.arch }}-headers.tar.gz
           archive: false
           if-no-files-found: error
           retention-days: 7
@@ -188,7 +188,7 @@ jobs:
       - name: Upload kernel modules
         uses: actions/upload-artifact@v7
         with:
-          path: linux-modules-${{ matrix.arch }}.tar.gz
+          path: linux-${{ matrix.arch }}-modules.tar.gz
           archive: false
           if-no-files-found: error
           retention-days: 7
@@ -196,7 +196,7 @@ jobs:
       - name: Upload minimal kernel image
         uses: actions/upload-artifact@v7
         with:
-          path: linux-image-min-${{ matrix.arch }}.tar.gz
+          path: linux-${{ matrix.arch }}-image-min.tar.gz
           archive: false
           if-no-files-found: error
           retention-days: 7
@@ -221,8 +221,8 @@ jobs:
             notes: |
               同架构的三个包可按需解压到同一个目录。请核对 `manifests/` 下的 `image.txt`、`headers.txt` 和 `modules.txt`，使用同一次构建的产物。
 
-              - `linux-headers-<arch>.tar.gz` 提供 `linux-<arch>/build/`，已在 Linux x86_64 宿主机上交叉编译外部模块，并在 QEMU 中验证加载和卸载。
-              - `linux-modules-<arch>.tar.gz` 提供 `linux-<arch>/lib/modules/<kernel.release>/` 下的模块及依赖索引，需自行放入客户机。
+              - `linux-<arch>-headers.tar.gz` 提供 `linux-<arch>/build/`，已在 Linux x86_64 宿主机上交叉编译外部模块，并在 QEMU 中验证加载和卸载。
+              - `linux-<arch>-modules.tar.gz` 提供 `linux-<arch>/lib/modules/<kernel.release>/` 下的模块及依赖索引，需自行放入客户机。
           - suffix: '-min'
             packages: image-min
             tag: latest-mini-kernels
@@ -237,8 +237,8 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          # 精确匹配架构，避免标准镜像同时匹配到 image-min。
-          pattern: 'linux-${{ matrix.packages }}-{riscv64,aarch64,x86_64,loongarch64}.tar.gz'
+          # 精确匹配组件，避免标准镜像同时匹配到 image-min。
+          pattern: 'linux-{riscv64,aarch64,x86_64,loongarch64}-${{ matrix.packages }}.tar.gz'
           path: release/
           merge-multiple: true
 
@@ -250,11 +250,11 @@ jobs:
           # 任一架构缺包或混用了不同批次的包都不能发布。
           for arch in riscv64 aarch64 x86_64 loongarch64; do
             bundle="linux$SUFFIX-$arch"
-            versions=$(tar -xOzf "linux-image$SUFFIX-$arch.tar.gz" "$bundle/manifests/image.txt")
+            versions=$(tar -xOzf "linux-$arch-image$SUFFIX.tar.gz" "$bundle/manifests/image.txt")
             [[ -n "$versions" ]] || { echo "::error::$bundle 缺少版本信息" >&2; exit 1; }
             if [[ -z "$SUFFIX" ]]; then
               for kind in headers modules; do
-                other=$(tar -xOzf "linux-$kind-$arch.tar.gz" "$bundle/manifests/$kind.txt")
+                other=$(tar -xOzf "linux-$arch-$kind.tar.gz" "$bundle/manifests/$kind.txt")
                 [[ "$versions" == "$other" ]] || { echo "::error::$arch 的 $kind 包与镜像构建信息不一致" >&2; exit 1; }
               done
             fi
@@ -283,7 +283,7 @@ jobs:
             ### 发布附件
             | 文件 | 说明 |
             |------|------|
-            | `linux-image${{ matrix.suffix }}-<arch>.tar.gz` | 解压到 `linux${{ matrix.suffix }}-<arch>/`。运行 `boot.sh` 启动，`boot/` 存放内核、配置和 initramfs，`bin/` 存放目标架构的 BusyBox 和 CoreMark，`manifests/image.txt` 记录构建信息 |
+            | `linux-<arch>-image${{ matrix.suffix }}.tar.gz` | 解压到 `linux${{ matrix.suffix }}-<arch>/`。运行 `boot.sh` 启动，`boot/` 存放内核、配置和 initramfs，`bin/` 存放目标架构的 BusyBox 和 CoreMark，`manifests/image.txt` 记录构建信息 |
             | `SHA256SUMS.txt` | 全部发布包和版本说明的 SHA256 校验和 |
             | `VERSIONS.txt` | 各架构的构建标识、内核发行版本、配置 SHA256、工具链、BusyBox、CoreMark 和仓库提交及构建时间 |
 
@@ -292,7 +292,7 @@ jobs:
             ### 启动示例
             在安装了对应架构 QEMU 的宿主机上解压，运行 `./boot.sh` 进入交互 shell，或传入命令让客户机执行后关机。
             ```bash
-            tar -xzf linux-image${{ matrix.suffix }}-riscv64.tar.gz
+            tar -xzf linux-riscv64-image${{ matrix.suffix }}.tar.gz
             ./linux${{ matrix.suffix }}-riscv64/boot.sh 'uname -a'
             ```
 

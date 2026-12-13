@@ -470,10 +470,10 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 
 | 文件 | 解压位置 | 内容 |
 |---|---|---|
-| `linux-image-<arch>.tar.gz` | `linux-<arch>/` | 顶层 `boot.sh`、`boot/` 下的标准内核和 initramfs、`bin/` 下的目标架构程序 |
-| `linux-headers-<arch>.tar.gz` | `linux-<arch>/build/` | Kbuild、内核头文件、生成文件、`.config`、`Module.symvers` 和宿主机工具 |
-| `linux-modules-<arch>.tar.gz` | `linux-<arch>/lib/modules/<kernel.release>/` | 内核配置中选为 `=m` 的模块和依赖索引 |
-| `linux-image-min-<arch>.tar.gz` | `linux-min-<arch>/` | 最小内核及与标准版相同的启动脚本和用户空间 |
+| `linux-<arch>-image.tar.gz` | `linux-<arch>/` | 顶层 `boot.sh`、`boot/` 下的标准内核和 initramfs、`bin/` 下的目标架构程序 |
+| `linux-<arch>-headers.tar.gz` | `linux-<arch>/build/` | Kbuild、内核头文件、生成文件、`.config`、`Module.symvers` 和宿主机工具 |
+| `linux-<arch>-modules.tar.gz` | `linux-<arch>/lib/modules/<kernel.release>/` | 内核配置中选为 `=m` 的模块和依赖索引 |
+| `linux-<arch>-image-min.tar.gz` | `linux-min-<arch>/` | 最小内核及与标准版相同的启动脚本和用户空间 |
 
 - 每个包只写自己的清单。组合使用时，核对 `manifests/image.txt`、`manifests/headers.txt` 和 `manifests/modules.txt` 的构建标识、内核发行版本和配置 SHA256。最小版只有 `manifests/image.txt`。
 - CI 通过 `INSTALL_MOD_STRIP=1` 执行 `--strip-debug`，保留加载所需的符号和重定位信息。本地可在构建命令前加同一环境变量。
@@ -494,10 +494,10 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 x86_64 的 `boot.sh` 默认使用 `Haswell`，`test-qemu-run.sh` 使用 `qemu64`。
 
 ```bash
-tar -xzf linux-image-riscv64.tar.gz
+tar -xzf linux-riscv64-image.tar.gz
 ./linux-riscv64/boot.sh 'uname -a'
 
-tar -xzf linux-image-min-riscv64.tar.gz
+tar -xzf linux-riscv64-image-min.tar.gz
 ./linux-min-riscv64/boot.sh
 ./linux-min-riscv64/boot.sh /root/coremark
 ```
@@ -506,7 +506,7 @@ tar -xzf linux-image-min-riscv64.tar.gz
 开发包中的 `modpost`、`fixdep` 等工具面向 Linux x86_64 宿主机，需要兼容的 glibc，部分还需要 libelf。
 
 ```bash
-tar -xzf linux-headers-riscv64.tar.gz
+tar -xzf linux-riscv64-headers.tar.gz
 tar -xJf cross-riscv64-linux-gnu.tar.xz
 make -C "$PWD/linux-riscv64/build" ARCH=riscv \
     CROSS_COMPILE="$PWD/cross-riscv64-linux-gnu/bin/riscv64-linux-gnu-" \
@@ -521,8 +521,8 @@ make -C "$PWD/linux-riscv64/build" ARCH=riscv \
 (
     set -e
     test_dir=$(mktemp -d)
-    tar -xzf linux-image-riscv64.tar.gz -C "$test_dir"
-    tar -xzf linux-modules-riscv64.tar.gz -C "$test_dir"
+    tar -xzf linux-riscv64-image.tar.gz -C "$test_dir"
+    tar -xzf linux-riscv64-modules.tar.gz -C "$test_dir"
     cd "$test_dir/linux-riscv64"
     find lib | cpio -o -H newc >> boot/initrd.cpio
     ./boot.sh
