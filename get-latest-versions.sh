@@ -5,12 +5,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "$SCRIPT_DIR/lib.sh"
 
-# MIRROR 默认值由 lib.sh 提供。
-GNU_MIRROR="https://${MIRROR}/gnu"
 KERNEL_API="https://www.kernel.org/releases.json"
-MUSL_TAGS="https://git.musl-libc.org/cgit/musl/refs/tags"
 LLVM_API="https://api.github.com/repos/llvm/llvm-project/releases/latest"
-CURL_TIMEOUT=15
 
 COMPONENTS=(linux gcc binutils glibc musl gdb newlib llvm busybox qemu)
 declare -A VERSION_VARS=(
@@ -69,17 +65,17 @@ done
 [[ ${#selected_components[@]} -gt 0 ]] || selected_components=("${COMPONENTS[@]}")
 command -v python3 >/dev/null 2>&1 || error "需要 python3，但当前环境未安装"
 
+init_network
+require_positive_integer DOWNLOAD_TIMEOUT "${DOWNLOAD_TIMEOUT:-10}"
+
 # 获取页面内容，失败时由组件查询统一报告。
 fetch_page() {
-    local url="$1" content
+    local url="$1" timeout="${DOWNLOAD_TIMEOUT:-10}"
     if command -v curl >/dev/null 2>&1; then
-        content=$(curl -fsSL --max-time "$CURL_TIMEOUT" "$url" 2>/dev/null) || return 1
-    elif command -v wget >/dev/null 2>&1; then
-        content=$(wget -qO- --timeout="$CURL_TIMEOUT" "$url" 2>/dev/null) || return 1
+        curl -fsSL --connect-timeout "$timeout" --max-time 15 "$url" 2>/dev/null
     else
-        return 1
+        wget -qO- --tries=1 --timeout="$timeout" "$url" 2>/dev/null
     fi
-    printf '%s\n' "$content"
 }
 
 # 正则作为参数传给 Python，避免依赖 macOS grep 不支持的 -P。
@@ -92,9 +88,16 @@ for version in re.findall(sys.argv[1], sys.stdin.read()):
 }
 
 get_latest_matching() {
-    local page
-    page=$(fetch_page "$1") || return 1
-    printf '%s\n' "$page" | extract_versions "$2" | sort -V | tail -1
+    local regex="$1" url page version
+    shift
+    for url in "$@"; do
+        page=$(fetch_page "$url") || continue
+        version=$(printf '%s\n' "$page" | extract_versions "$regex" | sort -V | tail -1) || continue
+        [[ -n "$version" ]] || continue
+        printf '%s\n' "$version"
+        return 0
+    done
+    return 1
 }
 
 get_linux_version() {
@@ -106,17 +109,9 @@ for release in json.load(sys.stdin)["releases"]:
     version = release["version"]
     if release["moniker"] in ("stable", "longterm") and re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version):
         print(version)
-        break
+        sys.exit(0)
+sys.exit(1)
 ' 2>/dev/null
-}
-
-get_gnu_latest() {
-    local component="$1"
-    if [[ "$component" == gcc ]]; then
-        get_latest_matching "$GNU_MIRROR/gcc/" 'gcc-([0-9]+\.[0-9]+\.[0-9]+)/'
-    else
-        get_latest_matching "$GNU_MIRROR/$component/" "$component-([0-9]+(?:\\.[0-9]+)+)\\.tar\\.(?:gz|bz2|xz)"
-    fi
 }
 
 get_llvm_version() {
@@ -129,19 +124,38 @@ if not release.get("draft", True) and not release.get("prerelease", True):
     match = re.fullmatch(r"llvmorg-([0-9]+\.[0-9]+\.[0-9]+)", release.get("tag_name", ""))
     if match:
         print(match.group(1))
+        sys.exit(0)
+sys.exit(1)
 ' 2>/dev/null
 }
 
 get_component_version() {
-    case "$1" in
-        linux) get_linux_version;;
-        gcc|binutils|glibc|gdb) get_gnu_latest "$1";;
-        musl) get_latest_matching "$MUSL_TAGS" 'v([0-9]+\.[0-9]+\.[0-9]+)(?![0-9A-Za-z.+_-])';;
-        newlib) get_latest_matching 'https://sourceware.org/pub/newlib/' 'newlib-([0-9]+(?:\.[0-9]+)+)\.tar\.gz';;
-        llvm) get_llvm_version;;
-        busybox) get_latest_matching 'https://busybox.net/downloads/' 'busybox-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.bz2';;
-        qemu) get_latest_matching 'https://download.qemu.org/' 'qemu-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.(?:xz|bz2|gz)';;
+    local component="$1" regex urls=()
+    case "$component" in
+        linux) get_linux_version; return ;;
+        llvm) get_llvm_version; return ;;
+        gcc|binutils|glibc|gdb)
+            get_mirrors gnu "$component/" urls
+            if [[ "$component" == gcc ]]; then
+                regex='gcc-([0-9]+\.[0-9]+\.[0-9]+)/'
+            else
+                regex="$component-"'([0-9]+(?:\.[0-9]+)+)\.tar\.(?:gz|bz2|xz)'
+            fi ;;
+        musl)
+            get_mirrors musl-index "" urls
+            # 上游使用 v 标签，MacPorts 列出 musl-版本.tar.gz。
+            regex='(?:v|musl-)([0-9]+\.[0-9]+\.[0-9]+)(?=\.tar\.gz|[^0-9A-Za-z.+_-]|$)' ;;
+        newlib)
+            get_mirrors newlib-index "" urls
+            regex='newlib-([0-9]+(?:\.[0-9]+)+)\.tar\.gz' ;;
+        busybox)
+            urls=('https://busybox.net/downloads/')
+            regex='busybox-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.bz2' ;;
+        qemu)
+            get_mirrors qemu-index "" urls
+            regex='qemu-([0-9]+\.[0-9]+\.[0-9]+)\.tar\.(?:xz|bz2|gz)' ;;
     esac
+    get_latest_matching "$regex" "${urls[@]}"
 }
 
 # 结果独立于 lib.sh 加载的默认值，查询失败时不冒充固定版本或旧环境变量。
@@ -149,7 +163,7 @@ fetch_failed=false
 successful_components=()
 declare -A versions=()
 for component in "${selected_components[@]}"; do
-    if version=$(get_component_version "$component") && [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+    if version=$(retry_network get_component_version "$component") && [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
         [[ "$component" != qemu ]] || version="v$version"
         versions[$component]="$version"
         successful_components+=("$component")

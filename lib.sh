@@ -43,68 +43,22 @@ require_positive_integer() {
 # 跨平台 CPU 线程数检测 (可被各脚本直接使用)
 JOBS=${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.logicalcpu_max 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
 
-# 默认下载镜像源 (可被环境变量或各脚本 --mirror 覆盖)
-# 备选: mirrors.tuna.tsinghua.edu.cn, mirrors.bfsu.edu.cn, mirror.nju.edu.cn
-MIRROR="${MIRROR:-mirrors.bfsu.edu.cn}"
-
 # 组件版本默认值集中在 versions.env, 那里用 ${VAR:-默认值} 写法, 所以直接 source 即可:
 # 已设置的环境变量原样保留, 未设置或为空则取默认值。
 # 优先级: 命令行参数 > 环境变量 > versions.env
 # (各脚本在 source lib.sh 之后才解析命令行, 那里的直接赋值会覆盖此处结果)
-_versions_env="$(dirname "${BASH_SOURCE[0]}")/versions.env"
-# 缺文件就直接报错: 否则版本变为空值, 会在后面以难懂的下载 404 形式爆出来
-[[ -f "$_versions_env" ]] || error "缺少版本配置文件: $_versions_env"
-# shellcheck source=versions.env
-source "$_versions_env"
-unset _versions_env
+_lib_dir=$(dirname "${BASH_SOURCE[0]}")
+source "$_lib_dir/versions.env" || error "无法加载默认版本"
+source "$_lib_dir/mirrors.sh" || error "无法加载镜像配置"
+source "$_lib_dir/download.sh" || error "无法加载下载函数"
+unset _lib_dir
+
+# 传递命令行设置的首选站点给 prepare-gcc.sh 等子进程。
+export MIRROR
 
 # 捕获错误并提示
 setup_error_trap() {
     trap 'error "错误发生在脚本第 ${LINENO} 行，详细信息请查看日志。"; exit 1' ERR
-}
-
-# 下载函数：先下载到同目录临时文件，成功后原子替换 (curl 优先级更高)
-download() {
-    local url="$1"
-    local dest="$2"
-    if [[ -f "$dest" ]]; then
-        info "已存在: ${dest}，跳过下载"
-    else
-        # Gentoo 镜像用归档文件名的 BLAKE2b 前两位分目录，版本替换后才能确定路径。
-        if [[ "$url" == *'{gentoo_dir}'* ]]; then
-            local filename="${url##*/}" key
-            if command -v b2sum >/dev/null; then
-                key=$(printf '%s' "$filename" | b2sum)
-            elif command -v python3 >/dev/null; then
-                key=$(python3 -c 'import hashlib, sys; print(hashlib.blake2b(sys.argv[1].encode()).hexdigest())' "$filename")
-            else
-                error "解析 Gentoo 镜像目录需要 b2sum 或 python3"
-            fi
-            url="${url//\{gentoo_dir\}/${key:0:2}}"
-        fi
-        info "下载 $url ..."
-        [[ ! -d "$dest" ]] || error "下载目标是目录: $dest"
-        local temp_file
-        temp_file="$(mktemp "${dest}.part.XXXXXX")" || error "无法创建下载临时文件: $dest"
-        if command -v curl > /dev/null; then
-            if ! curl -fSL --insecure --progress-bar -o "$temp_file" "$url"; then
-                rm -f -- "$temp_file"
-                error "下载失败: $url"
-            fi
-        elif command -v wget > /dev/null; then
-            if ! wget -q --show-progress -O "$temp_file" "$url"; then
-                rm -f -- "$temp_file"
-                error "下载失败: $url"
-            fi
-        else
-            rm -f -- "$temp_file"
-            error "未安装 curl 或 wget，无法下载文件"
-        fi
-        if ! mv -f -- "$temp_file" "$dest"; then
-            rm -f -- "$temp_file"
-            error "无法保存下载文件: $dest"
-        fi
-    fi
 }
 
 # 校验源码引用：分支、标签、显式 refs/... 或完整提交 SHA。
@@ -163,7 +117,7 @@ git_resolve_source_ref() {
     fi
 
     if [[ "$requested" == HEAD ]]; then
-        remote_lines="$(git ls-remote --symref -- "$url" HEAD)" || error "无法查询远端默认分支"
+        remote_lines="$(retry_network git ls-remote --symref -- "$url" HEAD)" || error "无法查询远端默认分支"
         while IFS=$'\t' read -r oid name; do
             [[ "$name" == HEAD ]] || continue
             if [[ "$oid" == 'ref: '* ]]; then
@@ -174,9 +128,9 @@ git_resolve_source_ref() {
         done <<< "$remote_lines"
     else
         if [[ "$requested" == refs/* ]]; then
-            remote_lines="$(git ls-remote --refs -- "$url" "$requested")" || error "无法查询 Git 引用: $requested"
+            remote_lines="$(retry_network git ls-remote --refs -- "$url" "$requested")" || error "无法查询 Git 引用: $requested"
         else
-            remote_lines="$(git ls-remote --refs -- "$url" "refs/heads/$requested" "refs/tags/$requested")" \
+            remote_lines="$(retry_network git ls-remote --refs -- "$url" "refs/heads/$requested" "refs/tags/$requested")" \
                 || error "无法查询 Git 引用: $requested"
         fi
         while IFS=$'\t' read -r oid name; do
@@ -277,7 +231,7 @@ git_clone() (
     cache_ref="$(git_source_cache_ref "$_GIT_SOURCE_REF")"
     if [[ "$_GIT_SOURCE_FETCH" == true ]]; then
         info "获取 Git 引用: $requested ($dest)"
-        git -C "$work_repo" fetch --depth "$depth" --no-tags -- origin "+${_GIT_SOURCE_REF}:${cache_ref}" \
+        retry_network git -C "$work_repo" fetch --depth "$depth" --no-tags -- origin "+${_GIT_SOURCE_REF}:${cache_ref}" \
             || error "获取 Git 引用失败: $requested（完整 SHA 需由远端允许抓取）"
     fi
     if [[ "$requested" =~ ^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$ ]]; then
@@ -298,7 +252,7 @@ git_clone() (
 
     if [[ "$recursive" == true ]]; then
         git -C "$work_repo" submodule sync --recursive && \
-            git -C "$work_repo" submodule update --init --recursive --checkout --depth "$depth" \
+            retry_network git -C "$work_repo" submodule update --init --recursive --checkout --depth "$depth" \
             || error "同步 Git 子模块失败: $dest"
     fi
     state_file="$(git -C "$work_repo" rev-parse --absolute-git-dir)/cross-gcc-source"
@@ -344,18 +298,18 @@ extract_source_archive() (
 )
 
 # 获取源码：git 版本克隆，release 版本追加到全局 dl_files 下载列表
-# 参数: ver src_dir git_url tar_url
+# 参数: ver src_dir git_url 镜像组/相对路径
 fetch_source() {
     local ver=$1
     local src_dir=$2
     local git_url=$3
-    local tar_url=$4
+    local archive=$4
 
     if [[ "$ver" == git* ]]; then
         parse_git_ver "$ver"
         git_clone "$git_url" "$src_dir" 1 "$_GIT_REF"
     else
-        dl_files+=("$tar_url")
+        dl_files+=("$archive")
     fi
 }
 
@@ -363,10 +317,9 @@ fetch_source() {
 # 参数: download_dir
 download_dl_files() {
     local download_dir="$1"
-    local url filename
-    for url in "${dl_files[@]}"; do
-        filename=$(basename "${url}")
-        download "$url" "$download_dir/$filename"
+    local archive
+    for archive in "${dl_files[@]}"; do
+        download_mirrored "${archive%%/*}" "${archive#*/}" "$download_dir/${archive##*/}" || return 1
     done
 }
 
@@ -375,9 +328,9 @@ download_dl_files() {
 extract_dl_files() {
     local download_dir="$1"
     local src_dir="$2"
-    local url filename srcdir
-    for url in "${dl_files[@]}"; do
-        filename=$(basename "${url}")
+    local archive filename srcdir
+    for archive in "${dl_files[@]}"; do
+        filename="${archive##*/}"
         info "解压: ${filename}"
         srcdir="$src_dir/${filename%.tar*}"
         if [[ -d "$srcdir" ]]; then

@@ -20,8 +20,6 @@ HOSTCXX="${HOSTCXX:-${CXX:-g++}}"
 # 默认配置
 # ---------------------------------------------------------------------------
 # 组件版本默认值来自 versions.env (由 lib.sh 加载)，可用环境变量或命令行覆盖
-# BUSYBOX_URL="https://busybox.net/downloads/busybox-{VER}.tar.bz2"
-BUSYBOX_URL="https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/busybox-{VER}.tar.bz2"
 # CoreMark 固定使用 git master 最新代码
 COREMARK_GIT="https://github.com/eembc/coremark.git"
 
@@ -147,18 +145,13 @@ if [[ "$BUSYBOX_VER" == git* ]]; then
     parse_git_ver "$BUSYBOX_VER"
     git_clone "https://git.busybox.net/busybox/" "$BUSYBOX_SRC" 1 "$_GIT_REF"
 else
-    BUSYBOX_URL="${BUSYBOX_URL//\{VER\}/$BUSYBOX_VER}"
-    if [[ "$BUSYBOX_URL" =~ \.(tar\.[a-z0-9]+)$ ]]; then
-        ARCHIVE_EXT="${BASH_REMATCH[1]}"
-    else
-        ARCHIVE_EXT="tar.gz"
-    fi
-    ARCHIVE_FILE="$DOWNLOAD_DIR/busybox-${BUSYBOX_VER}.${ARCHIVE_EXT}"
-    download "$BUSYBOX_URL" "$ARCHIVE_FILE"
+    archive="busybox-$BUSYBOX_VER.tar.bz2"
+    ARCHIVE_FILE="$DOWNLOAD_DIR/$archive"
+    download_mirrored busybox "$archive" "$ARCHIVE_FILE"
 
     BUSYBOX_SRC="$SRC_DIR/busybox-${BUSYBOX_VER}"
     if [[ ! -d "$BUSYBOX_SRC" ]]; then
-        info "解压: busybox-${BUSYBOX_VER}.${ARCHIVE_EXT}"
+        info "解压: $archive"
         extract_source_archive "$ARCHIVE_FILE" "$BUSYBOX_SRC"
     else
         info "源码目录已存在，跳过解压"

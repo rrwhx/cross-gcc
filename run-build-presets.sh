@@ -26,7 +26,7 @@ usage() {
   --work-dir DIR      各配方工作目录的父目录 (默认: 当前目录)
   --download-dir DIR  所有配方共用的下载目录 (默认: 启动目录/downloads)
   -j, --jobs N        编译并发 (优先于 JOBS，LLVM 默认按可用内存估算)
-  --mirror HOST      下载镜像源 (默认: $MIRROR)
+  --mirror HOST      首选镜像站域名 (默认按 CN 选择)
   --fresh            构建前清理各配方的构建、日志和安装目录
   --clean            构建后删除构建和日志目录
   --archive          构建后打包并删除安装目录
@@ -56,6 +56,8 @@ done
 [[ -z "${LLVM_LINK_JOBS:-}" ]] || require_positive_integer "LLVM_LINK_JOBS" "$LLVM_LINK_JOBS"
 mkdir -p "$WORK_DIR" || error "无法创建工作目录: $WORK_DIR"
 WORK_DIR="$(cd "$WORK_DIR" && pwd -P)" || error "无法访问工作目录: $WORK_DIR"
+init_network
+
 set -- "${common_args[@]}"
 failed_cmds=()
 

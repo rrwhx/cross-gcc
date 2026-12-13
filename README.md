@@ -25,7 +25,8 @@
 | `build-kernel.sh` | 交叉编译 Linux 内核和模块，可导出外部模块开发环境 |
 | `build-mini-kernel.sh` | 生成最小内核配置并构建，支持仅生成配置 |
 | `build-toolchain-gcc-batch.sh` | 批量构建多架构 × 多 libc 组合 |
-| `lib.sh` | 公共函数库（下载、git 克隆、日志、构建辅助） |
+| `lib.sh` | 公共函数库（加载下载函数、Git 源码管理、日志、构建辅助） |
+| `mirrors.sh`、`download.sh` | 组件镜像列表、区域探测、下载和重试 |
 | `install-prerequisites.sh` | 安装系统级构建依赖（Homebrew/apt/dnf/pacman） |
 | `install-flex-bison.sh` | 从源码编译安装 flex + bison + texinfo |
 | `prepare-gcc.sh` | GCC 源码预处理（下载 gmp/mpfr/mpc/isl 等依赖） |
@@ -190,7 +191,7 @@ LLVM 批量入口每次只接受一个版本，可同时构建多个架构。构
 |------|------|
 | `--work-dir` | 工作目录前缀 |
 | `--jobs` / `-j` | 并行编译线程数 |
-| `--mirror` | 下载镜像源（默认 `mirrors.bfsu.edu.cn`） |
+| `--mirror HOST` | 首选镜像站域名，优先于环境变量 `MIRROR` 和自动选择 |
 | `--fresh` | 构建前清除已有 build/log/install 目录 |
 | `--clean` | 构建后删除构建目录和日志 |
 | `--archive` | 构建后打包为 tar.xz 并删除原目录 |
@@ -261,6 +262,28 @@ export C_INCLUDE_PATH="$HOME/.local/include:$C_INCLUDE_PATH" # gdb configure 找
 此外静态可执行文件中的 `dlopen` 需要运行时存在与链接时同版本的 glibc 共享库，
 拷贝到其他机器后不可靠，因此任何插件机制都不应依赖。
 需要插件、`libclang` 或链接期 LTO 插件时，请使用动态构建。
+
+### 下载源与重试
+
+源码归档和版本目录按网络出口选择首选源。未设置 `CN` 时，脚本通过 Cloudflare 的
+`/cdn-cgi/trace` 读取 `loc`，沿用当前代理环境。探测失败默认国内。批量构建和同一 CI
+任务的子进程共用探测结果。也可直接指定区域，跳过探测。
+
+```bash
+CN=1 ./build-toolchain-gcc.sh --arch riscv64 --libc glibc   # 国内镜像优先
+CN=0 ./build-packages.py --native --only zlib,zstd          # 上游及海外镜像优先
+```
+
+各组件的候选地址集中在 `mirrors.sh`。指定 `--mirror HOST` 或 `MIRROR=HOST` 时，
+先按该组件国内首选站的目录结构访问指定站点。下载失败或归档损坏时依次换源，
+包括另一区域的候选地址。按归档名复用缓存，临时文件通过归档格式检查后才替换原文件。
+`--help`、`--list` 和 `--dry-run` 不探测网络，预览未指定区域时显示国内首选地址。
+`build-packages.py` 的构建清单会记录本次下载成功的地址。复用归档或已解压的源码时，
+缓存没有历史来源记录，清单中的 `source_url` 显示当前配置的首选地址。
+
+默认连接超时 10 秒（`DOWNLOAD_TIMEOUT`），curl 下载归档连续 30 秒低于 10 KiB/s 时换源。
+所有候选地址均失败后等 3 秒再试，默认共 2 轮（`DOWNLOAD_RETRIES`，含首轮）。
+版本查询和 Git 联网操作使用相同的重试轮数，Git 仓库地址不随区域自动切换。
 
 ### 版本参数 git 格式
 
@@ -413,6 +436,8 @@ Flang 的部分源文件编译时占用数 GB 内存；16 GB 内存的机器建�
 ---
 
 ### 测试
+
+`./test/test-download.sh` 使用本地 curl 替身，离线检查区域选择、镜像回退和下载缓存。
 
 构建产物可通过 QEMU 做冒烟测试：
 

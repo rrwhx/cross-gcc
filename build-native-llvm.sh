@@ -35,7 +35,6 @@ BUILD_DIR=""
 INSTALL_DIR=""
 LOG_DIR=""
 LINK_JOBS="${LLVM_LINK_JOBS:-}"
-# MIRROR 默认值由 lib.sh 提供，可通过 --mirror 覆盖
 # 默认后端集合（与 build-toolchain-llvm.sh 对称，native clang 亦可交叉到这些后端）
 LLVM_TARGETS="AArch64;LoongArch;RISCV;X86"
 LLVM_PROJECTS="lld;clang;flang"
@@ -65,7 +64,7 @@ usage() {
   --enable-sanitizer / --disable-sanitizer 是否构建 compiler-rt sanitizer 运行库 (默认开启)
   LLVM_LINK_JOBS      环境变量：并行链接作业数，未设置时沿用 LLVM 默认值。
   -j,--jobs           并行编译线程数 (默认: ${JOBS})
-  --mirror            下载镜像源 (默认: $MIRROR)
+  --mirror            首选镜像站域名 (默认按 CN 选择)
   --static            静态链接工具链自身的可执行文件 (clang/lld/flang 等)，产物不依赖 host
                       的 libc/libstdc++，可随意拷贝到同架构机器执行。需要 host 提供 libc.a
                       (glibc-static / libc6-dev) 与 libstdc++.a。目标侧运行时
@@ -181,11 +180,10 @@ else
     if [[ "$LLVM_VER" == git* ]]; then
         SRC_DIR="$DOWNLOAD_DIR/llvm-project"
         parse_git_ver "$LLVM_VER"
-        git_clone "https://${MIRROR}/git/llvm-project.git" "$SRC_DIR" 1 "$_GIT_REF"
+        git_clone "https://${MIRROR:-$DEFAULT_MIRROR}/git/llvm-project.git" "$SRC_DIR" 1 "$_GIT_REF"
     else
         LLVM_TAR="llvm-project-${LLVM_VER}.src.tar.xz"
-        LLVM_URL="https://mirrors.nju.edu.cn/macports/distfiles/llvm/${LLVM_TAR}"
-        download "$LLVM_URL" "$DOWNLOAD_DIR/$LLVM_TAR"
+        download_mirrored llvm "$LLVM_TAR" "$DOWNLOAD_DIR/$LLVM_TAR"
 
         SRC_DIR="$DOWNLOAD_DIR/llvm-project-${LLVM_VER}.src"
         if [[ ! -d "$SRC_DIR" ]]; then

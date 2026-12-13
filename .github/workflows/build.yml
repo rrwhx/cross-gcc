@@ -7,6 +7,8 @@ on:
       - 'build-toolchain-gcc.sh'
       - 'build-toolchain-elf.sh'
       - 'lib.sh'
+      - 'download.sh'
+      - 'mirrors.sh'
       - 'versions.env'
       - 'prepare-gcc.sh'
       - 'install-prerequisites.sh'
@@ -20,6 +22,8 @@ on:
       - 'build-toolchain-gcc.sh'
       - 'build-toolchain-elf.sh'
       - 'lib.sh'
+      - 'download.sh'
+      - 'mirrors.sh'
       - 'versions.env'
       - 'prepare-gcc.sh'
       - 'install-prerequisites.sh'
@@ -174,7 +178,7 @@ jobs:
           echo "make          : $(make --version | head -1)"
           echo "nproc / mem   : $(nproc) 核 / $(free -h | awk '/^Mem:/{print $2}')"
           echo "磁盘          : $(df -h . | awk 'NR==2{print $4" 可用"}')"
-          echo "MIRROR        : ${MIRROR:-<用 versions.env/lib.sh 默认>}"
+          echo "MIRROR        : ${MIRROR:-<按 CN 自动选择>}"
           echo "::endgroup::"
 
           # 这段可直接复制到本地重跑该矩阵项 (含具体版本, 与 CI 完全一致)

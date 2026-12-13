@@ -86,13 +86,6 @@ done
 
 require_positive_integer "构建线程数" "$JOBS"
 
-# FLEX_URL="https://github.com/westes/flex/releases/download/v${FLEX_VER}/flex-${FLEX_VER}.tar.gz"
-FLEX_URL="https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/flex-${FLEX_VER}.tar.gz"
-BISON_URL="https://mirrors.tuna.tsinghua.edu.cn/gnu/bison/bison-${BISON_VER}.tar.xz"
-TEXINFO_URL="https://mirrors.tuna.tsinghua.edu.cn/gnu/texinfo/texinfo-${TEXINFO_VER}.tar.xz"
-GMP_URL="https://mirrors.tuna.tsinghua.edu.cn/gnu/gmp/gmp-${GMP_VER}.tar.xz"
-MPFR_URL="https://mirrors.tuna.tsinghua.edu.cn/gnu/mpfr/mpfr-${MPFR_VER}.tar.xz"
-
 # ─── 清理函数 ────────────────────────────────────────────────
 cleanup() {
   if [[ "$KEEP_BUILD" == false && -d "$BUILD_DIR" ]]; then
@@ -286,9 +279,9 @@ main() {
   local bison_tar="$BUILD_DIR/bison-${BISON_VER}.tar.xz"
   local texinfo_tar="$BUILD_DIR/texinfo-${TEXINFO_VER}.tar.xz"
 
-  download "$FLEX_URL"    "$flex_tar"
-  download "$BISON_URL"   "$bison_tar"
-  download "$TEXINFO_URL" "$texinfo_tar"
+  download_mirrored flex "${flex_tar##*/}" "$flex_tar"
+  download_mirrored gnu "bison/${bison_tar##*/}" "$bison_tar"
+  download_mirrored gnu "texinfo/${texinfo_tar##*/}" "$texinfo_tar"
 
   # ── 解压 ──
   local flex_src="$BUILD_DIR/flex-src"
@@ -329,8 +322,8 @@ main() {
     local gmp_src="$BUILD_DIR/gmp-src"
     local mpfr_src="$BUILD_DIR/mpfr-src"
 
-    download "$GMP_URL"  "$gmp_tar"
-    download "$MPFR_URL" "$mpfr_tar"
+    download_mirrored gnu "gmp/${gmp_tar##*/}" "$gmp_tar"
+    download_mirrored gnu "mpfr/${mpfr_tar##*/}" "$mpfr_tar"
     extract  "$gmp_tar"  "$gmp_src"
     extract  "$mpfr_tar" "$mpfr_src"
 

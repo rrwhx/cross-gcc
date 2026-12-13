@@ -67,6 +67,8 @@ done
 [[ ${#arch_list[@]} -eq 0 ]] && arch_list=("${default_arch_list[@]}")
 [[ ${#libc_list[@]} -eq 0 ]] && libc_list=("${default_libc_list[@]}")
 
+init_network
+
 # 打印配置信息
 info "==============================================="
 info "目标架构: ${arch_list[*]}"

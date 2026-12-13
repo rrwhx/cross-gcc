@@ -14,22 +14,16 @@ setup_error_trap
 
 # ---------------------------------------------------------------------------
 # 库定义 (声明式)
-# 格式: "名称|版本|下载URL模板|构建系统|额外参数(支持引号包含空格)"
-# URL 模板中 {VER} 会被替换为版本号
+# 格式: "名称|版本|归档扩展名|构建系统|额外参数(支持引号包含空格)"
+# 下载地址由 mirrors.sh 根据库名和归档名选择。
 # ---------------------------------------------------------------------------
 LIB_DEFS=(
-    # 原下载地址: https://github.com/madler/zlib/releases/download/v{VER}/zlib-{VER}.tar.gz
-    "zlib|1.3.2|https://mirrors.nju.edu.cn/macports/distfiles/zlib/zlib-{VER}.tar.xz|autotools|"
-    # 原下载地址: https://github.com/zlib-ng/zlib-ng/archive/refs/tags/{VER}.tar.gz
-    "zlib-ng|2.3.3|https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/zlib-ng-{VER}.tar.gz|cmake|-DZLIB_COMPAT=OFF -DZLIB_ENABLE_TESTS=OFF"
-    # 原下载地址: https://github.com/lz4/lz4/archive/refs/tags/v{VER}.tar.gz
-    "lz4|1.10.0|https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/lz4-{VER}.tar.gz|make|TARGET_OS=Linux"
-    # 原下载地址: https://github.com/facebook/zstd/releases/download/v{VER}/zstd-{VER}.tar.gz
-    "zstd|1.5.7|https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/zstd-{VER}.tar.gz|make|UNAME_TARGET_SYSTEM=Linux"
-    # 原下载地址: https://github.com/google/snappy/archive/refs/tags/{VER}.tar.gz
-    "snappy|1.2.2|https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/snappy-{VER}.tar.gz|cmake|-DSNAPPY_BUILD_TESTS=OFF -DSNAPPY_BUILD_BENCHMARKS=OFF"
-    # 原下载地址: https://github.com/jemalloc/jemalloc/releases/download/{VER}/jemalloc-{VER}.tar.bz2
-    "jemalloc|5.3.1|https://mirrors.nju.edu.cn/macports/distfiles/jemalloc/jemalloc-{VER}.tar.bz2|autotools|'EXTRA_CXXFLAGS=-include stdexcept'"
+    "zlib|1.3.2|tar.xz|autotools|"
+    "zlib-ng|2.3.3|tar.gz|cmake|-DZLIB_COMPAT=OFF -DZLIB_ENABLE_TESTS=OFF"
+    "lz4|1.10.0|tar.gz|make|TARGET_OS=Linux"
+    "zstd|1.5.7|tar.gz|make|UNAME_TARGET_SYSTEM=Linux"
+    "snappy|1.2.2|tar.gz|cmake|-DSNAPPY_BUILD_TESTS=OFF -DSNAPPY_BUILD_BENCHMARKS=OFF"
+    "jemalloc|5.3.1|tar.bz2|autotools|'EXTRA_CXXFLAGS=-include stdexcept'"
 )
 
 # ---------------------------------------------------------------------------
@@ -87,7 +81,7 @@ parse_lib_def() {
     local def="$1"
     LIB_NAME="${def%%|*}";  def="${def#*|}"
     LIB_VER="${def%%|*}";   def="${def#*|}"
-    LIB_URL="${def%%|*}";   def="${def#*|}"
+    LIB_EXT="${def%%|*}";   def="${def#*|}"
     LIB_BUILD="${def%%|*}"; def="${def#*|}"
     LIB_EXTRA="$def"
 
@@ -99,15 +93,7 @@ parse_lib_def() {
         [[ "$LIB_VER" =~ ^[[:alnum:]][[:alnum:].+_-]*$ ]] || error "$version_var 的版本号无效: $LIB_VER"
     fi
 
-    # 替换 URL 模板中的版本占位符
-    LIB_URL="${LIB_URL//\{VER\}/$LIB_VER}"
-
-    # 从 URL 末尾提取归档文件扩展名
-    if [[ "$LIB_URL" =~ \.(tar\.[a-z0-9]+)$ ]]; then
-        LIB_EXT="${BASH_REMATCH[1]}"
-    else
-        LIB_EXT="tar.gz"
-    fi
+    LIB_ARCHIVE="${LIB_NAME}-${LIB_VER}.${LIB_EXT}"
 }
 
 usage() {
@@ -327,7 +313,7 @@ step "=== 下载依赖库源码 ==="
 for def in "${LIB_DEFS[@]}"; do
     parse_lib_def "$def"
     if should_build "$LIB_NAME"; then
-        download "$LIB_URL" "$DOWNLOAD_DIR/${LIB_NAME}-${LIB_VER}.${LIB_EXT}"
+        download_mirrored "$LIB_NAME" "$LIB_ARCHIVE" "$DOWNLOAD_DIR/$LIB_ARCHIVE"
     fi
 done
 
@@ -338,8 +324,8 @@ step "=== 解压源码 ==="
 for def in "${LIB_DEFS[@]}"; do
     parse_lib_def "$def"
     if should_build "$LIB_NAME" && [[ ! -d "$SRC_DIR/${LIB_NAME}-${LIB_VER}" ]]; then
-        info "解压: ${LIB_NAME}-${LIB_VER}.${LIB_EXT}"
-        extract_source_archive "$DOWNLOAD_DIR/${LIB_NAME}-${LIB_VER}.${LIB_EXT}" "$SRC_DIR/${LIB_NAME}-${LIB_VER}"
+        info "解压: $LIB_ARCHIVE"
+        extract_source_archive "$DOWNLOAD_DIR/$LIB_ARCHIVE" "$SRC_DIR/${LIB_NAME}-${LIB_VER}"
     fi
 done
 

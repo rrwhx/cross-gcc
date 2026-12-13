@@ -110,7 +110,7 @@ cmp "$bundle/manifests/"{image,modules}.txt
 PATH="$QEMU_DIR:$PATH" timeout 120 "$bundle/boot.sh" \
     'insmod /example.ko && grep ^example /proc/modules && rmmod example' \
     < /dev/null 2>&1 | tee "$check/module.log"
-grep -q '^init: exit code: 0[[:space:]]*$' "$check/module.log" || error "客户机加载或卸载模块失败"
+grep -qw '^init: exit code: 0' "$check/module.log" || error "客户机加载或卸载模块失败"
 grep -Fq 'Power down' "$check/module.log" || error "模块测试后客户机未正常关机"
 
 ok "$ARCH 内核发布包验证通过"

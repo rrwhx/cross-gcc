@@ -18,7 +18,6 @@ setup_error_trap
 # 初始化参数
 ARCH=""
 DOWNLOAD_DIR=""; SRC_DIR=""; BUILD_DIR=""; LOG_DIR=""; INSTALL_DIR=""; WORK_DIR=""
-# MIRROR 默认值由 lib.sh 提供，可通过 --mirror 覆盖
 CLEAN_BUILD=false
 ARCHIVE_RESULT=false
 FRESH_BUILD=false
@@ -37,7 +36,7 @@ usage() {
   --log-dir      日志目录 (默认: WORK_DIR/logs-TARGET)
   --install-dir  工具链安装前缀 (默认: WORK_DIR/cross-TARGET)
   -j,--jobs      构建线程数 (默认: $JOBS)
-  --mirror       下载镜像源 (默认: $MIRROR)
+  --mirror       首选镜像站域名 (默认按 CN 选择)
 
 版本控制选项(支持 'git[:REF]' 格式):
   --binutils-ver binutils 版本 (默认: $BINUTILS_VER)
@@ -229,10 +228,9 @@ info "构建线程数: $JOBS"
 step "获取源代码"
 dl_files=()
 
-fetch_source "$BINUTILS_VER" "$SRC_DIR_BINUTILS" "https://${MIRROR}/git/binutils-gdb.git" "https://${MIRROR}/gnu/binutils/binutils-${BINUTILS_VER}.tar.xz"
-fetch_source "$GCC_VER" "$SRC_DIR_GCC" "https://${MIRROR}/git/gcc.git" "https://${MIRROR}/gnu/gcc/gcc-${GCC_VER}/gcc-${GCC_VER}.tar.xz"
-# 原下载地址: https://sourceware.org/pub/newlib/newlib-${NEWLIB_VER}.tar.gz
-fetch_source "$NEWLIB_VER" "$SRC_DIR_NEWLIB" "https://sourceware.org/git/newlib-cygwin.git" "https://mirrors.nju.edu.cn/sourceware/newlib/newlib-${NEWLIB_VER}.tar.gz"
+fetch_source "$BINUTILS_VER" "$SRC_DIR_BINUTILS" "https://${MIRROR:-$DEFAULT_MIRROR}/git/binutils-gdb.git" "gnu/binutils/binutils-${BINUTILS_VER}.tar.xz"
+fetch_source "$GCC_VER" "$SRC_DIR_GCC" "https://${MIRROR:-$DEFAULT_MIRROR}/git/gcc.git" "gnu/gcc/gcc-${GCC_VER}/gcc-${GCC_VER}.tar.xz"
+fetch_source "$NEWLIB_VER" "$SRC_DIR_NEWLIB" "https://sourceware.org/git/newlib-cygwin.git" "newlib/newlib-${NEWLIB_VER}.tar.gz"
 
 # newlib 支持通过 NEWLIB_ARCHIVE 环境变量使用本地归档 (仅 release 版本)
 if [[ "$NEWLIB_VER" != git* ]]; then

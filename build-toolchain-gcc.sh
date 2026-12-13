@@ -29,7 +29,6 @@ HOSTCXX="${HOSTCXX:-${CXX:-g++}}"
 # 初始化参数
 ARCH=""; LIBC=""
 DOWNLOAD_DIR=""; SRC_DIR=""; BUILD_DIR=""; LOG_DIR=""; INSTALL_DIR=""; WORK_DIR=""
-# MIRROR 默认值由 lib.sh 提供，可通过 --mirror 覆盖
 CLEAN_BUILD=false
 ARCHIVE_RESULT=false
 ENABLE_SANITIZER=false
@@ -51,7 +50,7 @@ usage() {
   --log-dir      日志目录 (默认: WORK_DIR/logs-TARGET)
   --install-dir  工具链安装前缀 (默认: WORK_DIR/cross-TARGET)
   -j,--jobs      构建线程数 (默认: $JOBS)
-  --mirror       下载镜像源 (默认: $MIRROR, 推荐: mirrors.tuna.tsinghua.edu.cn, mirrors.bfsu.edu.cn, mirror.nju.edu.cn)
+  --mirror       首选镜像站域名 (默认按 CN 选择)
 
 版本控制选项(支持 'git[:REF]' 格式):
   --binutils-ver binutils 版本 (默认: $BINUTILS_VER)
@@ -330,16 +329,15 @@ info "静态链接: $([[ "$STATIC_BUILD" == true ]] && echo 开启 || echo 关�
 step "下载源代码"
 dl_files=()
 
-fetch_source "$BINUTILS_VER" "$SRC_DIR_BINUTILS" "https://${MIRROR}/git/binutils-gdb.git" "https://${MIRROR}/gnu/binutils/binutils-${BINUTILS_VER}.tar.xz"
-fetch_source "$GCC_VER" "$SRC_DIR_GCC" "https://${MIRROR}/git/gcc.git" "https://${MIRROR}/gnu/gcc/gcc-${GCC_VER}/gcc-${GCC_VER}.tar.xz"
+fetch_source "$BINUTILS_VER" "$SRC_DIR_BINUTILS" "https://${MIRROR:-$DEFAULT_MIRROR}/git/binutils-gdb.git" "gnu/binutils/binutils-${BINUTILS_VER}.tar.xz"
+fetch_source "$GCC_VER" "$SRC_DIR_GCC" "https://${MIRROR:-$DEFAULT_MIRROR}/git/gcc.git" "gnu/gcc/gcc-${GCC_VER}/gcc-${GCC_VER}.tar.xz"
 LINUX_MAJOR_VER="${LINUX_VER%%.*}"
-fetch_source "$LINUX_VER" "$SRC_DIR_LINUX" "https://${MIRROR}/git/linux.git" "https://${MIRROR}/kernel/v${LINUX_MAJOR_VER}.x/linux-${LINUX_VER}.tar.xz"
+fetch_source "$LINUX_VER" "$SRC_DIR_LINUX" "https://${MIRROR:-$DEFAULT_MIRROR}/git/linux.git" "kernel/v${LINUX_MAJOR_VER}.x/linux-${LINUX_VER}.tar.xz"
 
 if [[ "$LIBC" == "glibc" ]]; then
-    fetch_source "$GLIBC_VER" "$SRC_DIR_GLIBC" "https://${MIRROR}/git/glibc.git" "https://${MIRROR}/gnu/glibc/glibc-${GLIBC_VER}.tar.xz"
+    fetch_source "$GLIBC_VER" "$SRC_DIR_GLIBC" "https://${MIRROR:-$DEFAULT_MIRROR}/git/glibc.git" "gnu/glibc/glibc-${GLIBC_VER}.tar.xz"
 elif [[ "$LIBC" == "musl" ]]; then
-    # 原下载地址: https://musl.libc.org/releases/musl-${MUSL_VER}.tar.gz
-    fetch_source "$MUSL_VER" "$SRC_DIR_MUSL" "https://github.com/kraj/musl" "https://mirrors.nju.edu.cn/macports/distfiles/musl/musl-${MUSL_VER}.tar.gz"
+    fetch_source "$MUSL_VER" "$SRC_DIR_MUSL" "https://github.com/kraj/musl" "musl/musl-${MUSL_VER}.tar.gz"
 fi
 
 download_dl_files "$DOWNLOAD_DIR"

@@ -10,6 +10,8 @@ on:
       - 'build-mini-kernel.sh'
       - 'configs/kernel/**'
       - 'lib.sh'
+      - 'download.sh'
+      - 'mirrors.sh'
       - 'test/test-kernel-packages.sh'
       - 'test/test-qemu-run.sh'
       - '.github/actions/rolling-release/**'
@@ -35,7 +37,7 @@ jobs:
         id: versions
         run: |
           source ./versions.env
-          LINUX_VER=$(curl -fsSL --retry 3 https://www.kernel.org/releases.json | jq -er '.latest_stable.version')
+          LINUX_VER=$(curl -fsSL --connect-timeout 10 --max-time 15 --retry 3 https://www.kernel.org/releases.json | jq -er '.latest_stable.version')
           [[ -n "$LINUX_VER" && -n "$BUSYBOX_VER" ]] || { echo "::error::缺少 Linux 或 BusyBox 版本"; exit 1; }
           echo "linux=$LINUX_VER" >> "$GITHUB_OUTPUT"
           echo "busybox=$BUSYBOX_VER" >> "$GITHUB_OUTPUT"
@@ -75,10 +77,12 @@ jobs:
       - name: Download release toolchain
         run: |
           source ./lib.sh
+          init_network
+          echo "CN=$CN" >> "$GITHUB_ENV"
           target="$ARCH-linux-gnu"
           archive="cross-$target.tar.xz"
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/latest-toolchain/$archive"
-          curl -fsSL --retry 3 -o "$archive.part" "$url"
+          curl -fsSL --connect-timeout 10 --speed-limit 10240 --speed-time 30 --retry 3 -o "$archive.part" "$url"
           mv "$archive.part" "$archive"
           extract_source_archive "$archive" "cross-$target"
           prefix="$PWD/cross-$target/bin/$target-"

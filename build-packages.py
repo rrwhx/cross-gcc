@@ -60,7 +60,8 @@ class PackageDef:
     version: str
     description: str = ""
     # 源码获取
-    source_url: str = ""          # tar 下载
+    source_url: str = ""          # 自定义下载地址
+    archive_ext: str = ""         # 内置镜像组的归档后缀
     git_url: str = ""             # git clone
     git_ref: str = ""             # branch/tag/完整提交 SHA，空值表示远端 HEAD
     git_recursive: bool = False
@@ -132,14 +133,38 @@ class PackageDef:
     release_default: bool = False
 
     @property
-    def archive_url(self) -> str:
-        """下载、构建清单和预览共用同一份归档地址。"""
-        url = (self.source_url or "").replace("{ver}", self.version)
-        if "{gentoo_dir}" in url:
-            filename = url.rsplit("/", 1)[-1]
-            prefix = hashlib.blake2b(filename.encode()).hexdigest()[:2]
-            url = url.replace("{gentoo_dir}", prefix)
-        return url
+    def archive_name(self) -> str:
+        if self.archive_ext:
+            return f"{self.name}-{self.version}.{self.archive_ext}"
+        return self.source_url.replace("{ver}", self.version).rsplit("/", 1)[-1]
+
+    def archive_source(self, env, dest=None) -> str:
+        """共用 Bash 镜像和下载逻辑。预览或命中缓存时只展开首选地址。"""
+        group = self.name if self.archive_ext else "direct"
+        path = self.archive_name if self.archive_ext else self.source_url.replace("{ver}", self.version)
+        cmd = ["bash", "-c", r"""
+            set -euo pipefail
+            source "$1"
+            status=0
+            if [[ -n "$4" ]]; then download_mirrored "$2" "$3" "$4" || status=$?; fi
+            printf '%s\n' "${CN:-}"
+            (( status == 0 )) || exit "$status"
+            if [[ -n "${DOWNLOAD_URL:-}" ]]; then
+                printf '%s\n' "$DOWNLOAD_URL"
+            else
+                get_mirrors "$2" "$3" urls
+                resolve_download_url "${urls[0]}"
+            fi
+        """, "archive-source", str(Path(__file__).resolve().with_name("lib.sh")),
+               group, path, str(dest or "")]
+        # 即使首个包下载失败，也将探测结果传给后续包。
+        result = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, text=True)
+        cn, _, url = result.stdout.partition("\n")
+        if cn in ("0", "1"):
+            env["CN"] = cn
+        if result.returncode or not url.strip():
+            raise RuntimeError(f"获取源码地址或下载失败: {self.name}")
+        return url.strip()
 
 
 # ---------------------------------------------------------------------------
@@ -187,8 +212,7 @@ register(PackageDef(
     name="zlib",
     version="1.3.2",
     description="通用压缩库",
-    # source_url="https://github.com/madler/zlib/releases/download/v{ver}/zlib-{ver}.tar.gz",
-    source_url="https://mirrors.nju.edu.cn/macports/distfiles/zlib/zlib-{ver}.tar.xz",
+    archive_ext="tar.xz",
     build_system="autotools",
     pkg_type="library",
     # zlib 为手写 configure: 遇到不认识的选项会直接报错退出,
@@ -203,8 +227,7 @@ register(PackageDef(
     name="zlib-ng",
     version="2.3.3",
     description="zlib 高性能替代 (SIMD 优化)",
-    # source_url="https://github.com/zlib-ng/zlib-ng/archive/refs/tags/{ver}.tar.gz",
-    source_url="https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/zlib-ng-{ver}.tar.gz",
+    archive_ext="tar.gz",
     build_system="cmake",
     cmake_args=["-DZLIB_COMPAT=OFF", "-DZLIB_ENABLE_TESTS=OFF"],
     pkg_type="library",
@@ -214,8 +237,7 @@ register(PackageDef(
     name="lz4",
     version="1.10.0",
     description="极快无损压缩 (库 + CLI)",
-    # source_url="https://github.com/lz4/lz4/archive/refs/tags/v{ver}.tar.gz",
-    source_url="https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/lz4-{ver}.tar.gz",
+    archive_ext="tar.gz",
     build_system="make",
     pkg_type="library",
     # 同时产出 liblz4.a 与 lz4 CLI, CLI 必须静态否则进不了 initramfs
@@ -227,8 +249,7 @@ register(PackageDef(
     name="zstd",
     version="1.5.7",
     description="Zstandard 压缩 (库 + CLI)",
-    # source_url="https://github.com/facebook/zstd/releases/download/v{ver}/zstd-{ver}.tar.gz",
-    source_url="https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/zstd-{ver}.tar.gz",
+    archive_ext="tar.gz",
     # 上游 Makefile 不识别 BUILD_SHARED=no；CMake 提供明确的共享库开关。
     build_system="cmake",
     source_subdir="build/cmake",
@@ -243,8 +264,7 @@ register(PackageDef(
     name="snappy",
     version="1.2.2",
     description="Google 快速压缩",
-    # source_url="https://github.com/google/snappy/archive/refs/tags/{ver}.tar.gz",
-    source_url="https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/snappy-{ver}.tar.gz",
+    archive_ext="tar.gz",
     build_system="cmake",
     cmake_args=["-DSNAPPY_BUILD_TESTS=OFF", "-DSNAPPY_BUILD_BENCHMARKS=OFF"],
     pkg_type="library",
@@ -254,8 +274,7 @@ register(PackageDef(
     name="jemalloc",
     version="5.3.1",
     description="高性能内存分配器",
-    # source_url="https://github.com/jemalloc/jemalloc/releases/download/{ver}/jemalloc-{ver}.tar.bz2",
-    source_url="https://mirrors.nju.edu.cn/macports/distfiles/jemalloc/jemalloc-{ver}.tar.bz2",
+    archive_ext="tar.bz2",
     build_system="autotools",
     configure_args=["EXTRA_CXXFLAGS=-include stdexcept"],
     pkg_type="library",
@@ -572,11 +591,11 @@ class BuildEngine:
     # 源码获取
     # ------------------------------------------------------------------
 
-    def fetch_source(self, pkg: PackageDef) -> Path:
-        """获取源码，返回源码目录"""
+    def fetch_source(self, pkg: PackageDef) -> tuple[Path, str]:
+        """获取源码，返回源码目录和归档地址。Git 源码单独记录仓库与提交。"""
         if pkg.git_url:
-            return self._git_clone(pkg)
-        elif pkg.source_url:
+            return self._git_clone(pkg), ""
+        elif pkg.source_url or pkg.archive_ext:
             return self._download_tar(pkg)
         else:
             raise RuntimeError(f"{pkg.name}: 未指定源码来源")
@@ -595,10 +614,8 @@ class BuildEngine:
             raise RuntimeError(f"获取 Git 源码失败: {pkg.name}")
         return dest
 
-    def _download_tar(self, pkg: PackageDef) -> Path:
-        url = pkg.archive_url
-        # 提取文件名
-        fname = url.split("/")[-1]
+    def _download_tar(self, pkg: PackageDef) -> tuple[Path, str]:
+        fname = pkg.archive_name
         archive = self.download_dir / fname
         # 猜测解压后目录名
         for ext in (".tar.gz", ".tar.bz2", ".tar.xz", ".tgz"):
@@ -611,26 +628,9 @@ class BuildEngine:
 
         if src_path.exists():
             info(f"源码已存在: {src_path}")
-            return src_path
+            return src_path, pkg.archive_source(self.env)
 
-        # 下载
-        if not archive.exists():
-            step(f"下载 {pkg.name} ({url})")
-            # 临时文件与最终文件同目录，下载成功后通过重命名原子完成。
-            fd, temp_name = tempfile.mkstemp(prefix=f"{fname}.part.", dir=self.download_dir)
-            os.close(fd)
-            temp_archive = Path(temp_name)
-            try:
-                # --connect-timeout: 避免网络不通时白等两分钟 (默认无连接超时)
-                r = run_cmd(["curl", "-fSL", "--insecure", "--progress-bar",
-                             "--connect-timeout", "20", "--retry", "2",
-                             "-o", str(temp_archive), url])
-                if r.returncode != 0:
-                    raise RuntimeError(f"下载失败: {url}")
-                temp_archive.replace(archive)
-            finally:
-                temp_archive.unlink(missing_ok=True)
-
+        url = pkg.archive_source(self.env, archive)
         # 先解压到临时目录，成功后再发布，避免复用失败留下的半成品。
         step(f"解压 {fname}")
         with tempfile.TemporaryDirectory(prefix=".extract.", dir=self.src_dir) as temp:
@@ -645,7 +645,7 @@ class BuildEngine:
                     raise RuntimeError(f"解压后未找到 {pkg.name} 源码目录")
                 extracted = candidates[0]
             extracted.rename(src_path)
-        return src_path
+        return src_path, url
 
     # ------------------------------------------------------------------
     # 构建后端
@@ -670,12 +670,12 @@ class BuildEngine:
             if pkg.custom_builder and pkg.custom_builder not in CUSTOM_BUILDERS:
                 raise RuntimeError(f"{pkg.name}: 未注册自定义构建函数 '{pkg.custom_builder}'")
             # 获取源码
-            src_path = self.fetch_source(pkg)
+            src_path, source_url = self.fetch_source(pkg)
             result.source_dir = str(src_path)
 
             # 输入元数据 (可复现构建所需的全部输入)
             result.inputs = {
-                "source_url": pkg.archive_url,
+                "source_url": source_url,
                 "git_url": pkg.git_url,
                 "git_ref": pkg.git_ref,
                 "git_commit": subprocess.check_output(
@@ -1360,7 +1360,7 @@ def main():
         print("-" * 96)
         for name in names:
             pkg = PACKAGES[name]
-            src = pkg.git_url or pkg.archive_url
+            src = pkg.git_url or pkg.archive_source(os.environ)
             if pkg.git_url:
                 src += f" (ref={pkg.git_ref or 'HEAD'})"
             if args.static and not pkg.supports_static:

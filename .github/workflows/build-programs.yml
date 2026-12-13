@@ -6,6 +6,9 @@ on:
     paths:
       - 'versions.env'
       - 'build-packages.py'
+      - 'lib.sh'
+      - 'download.sh'
+      - 'mirrors.sh'
       - '.github/actions/rolling-release/**'
       - '.github/workflows/build-programs.yml'
   pull_request:
@@ -43,13 +46,16 @@ jobs:
           sudo apt-get update
           ./install-prerequisites.sh
           sudo apt-get install -y --no-install-recommends cmake
+          source ./lib.sh
+          init_network
+          echo "CN=$CN" >> "$GITHUB_ENV"
 
       - name: Cache toolchain
         id: cache-toolchain
         uses: actions/cache@v6
         with:
           path: cross-${{ matrix.target }}
-          key: toolchain-${{ matrix.arch }}-${{ hashFiles('build-toolchain-gcc.sh', 'lib.sh', 'prepare-gcc.sh', 'versions.env') }}
+          key: toolchain-${{ matrix.arch }}-${{ hashFiles('build-toolchain-gcc.sh', 'lib.sh', 'download.sh', 'mirrors.sh', 'prepare-gcc.sh', 'versions.env') }}
 
       - name: Build toolchain (if not cached)
         if: steps.cache-toolchain.outputs.cache-hit != 'true'

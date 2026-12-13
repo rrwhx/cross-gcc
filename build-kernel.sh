@@ -62,7 +62,7 @@ usage() {
   --image-only      只构建启动镜像及 vmlinux、config、System.map，跳过模块构建和安装
   --with-headers    构建启动镜像和未压缩的 .ko 模块，另在输出目录的 build/ 下生成外部模块开发环境
                     需启用 CONFIG_MODULES，与 --image-only 互斥
-  --mirror          下载镜像源 (默认: ${MIRROR})
+  --mirror          首选镜像站域名 (默认按 CN 选择)
   -j,--jobs         并行编译线程数 (默认: ${JOBS})
   --clean           构建完成后删除构建目录和日志目录
   -h,--help         显示帮助
@@ -165,13 +165,12 @@ elif [[ "$LINUX_VER" == git* ]]; then
     step "=== 克隆 Linux 内核源码 ==="
     SRC_DIR="$DOWNLOAD_DIR/linux"
     parse_git_ver "$LINUX_VER"
-    git_clone "https://${MIRROR}/git/linux.git" "$SRC_DIR" 1 "$_GIT_REF"
+    git_clone "https://${MIRROR:-$DEFAULT_MIRROR}/git/linux.git" "$SRC_DIR" 1 "$_GIT_REF"
 else
     step "=== 下载 Linux 内核源码 ==="
     LINUX_MAJOR_VER="${LINUX_VER%%.*}"
-    LINUX_URL="https://${MIRROR}/kernel/v${LINUX_MAJOR_VER}.x/linux-${LINUX_VER}.tar.xz"
     ARCHIVE_FILE="$DOWNLOAD_DIR/linux-${LINUX_VER}.tar.xz"
-    download "$LINUX_URL" "$ARCHIVE_FILE"
+    download_mirrored kernel "v${LINUX_MAJOR_VER}.x/linux-${LINUX_VER}.tar.xz" "$ARCHIVE_FILE"
 
     step "=== 解压源码 ==="
     SRC_DIR="$DOWNLOAD_DIR/linux-${LINUX_VER}"

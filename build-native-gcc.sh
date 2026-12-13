@@ -23,7 +23,6 @@ setup_error_trap
 
 # 初始化参数
 DOWNLOAD_DIR=""; SRC_DIR=""; BUILD_DIR=""; LOG_DIR=""; INSTALL_DIR=""; WORK_DIR=""
-# MIRROR 默认值由 lib.sh 提供，可通过 --mirror 覆盖
 CLEAN_BUILD=false
 ARCHIVE_RESULT=false
 ENABLE_SANITIZER=true
@@ -48,7 +47,7 @@ usage() {
   --log-dir      日志目录 (默认: WORK_DIR/logs-native-HOST)
   --install-dir  工具链安装前缀 (默认: WORK_DIR/native-HOST)
   -j,--jobs      构建线程数 (默认: $JOBS)
-  --mirror       下载镜像源 (默认: $MIRROR)
+  --mirror       首选镜像站域名 (默认按 CN 选择)
   --languages    GCC 启用的语言 (默认: $GCC_LANGUAGES)
 
 版本控制选项(支持 'git[:REF]' 格式):
@@ -245,6 +244,8 @@ ensure_gcc_prerequisites() {
 
 # GDB 始终独立构建，避免可选组件的依赖问题中断 binutils。
 if [[ "$ENABLE_GDB" == true ]]; then
+    # GDB 和 GCC 依赖在不同子进程中下载，共用父进程的探测结果。
+    init_network
     if [[ "$BINUTILS_VER" == git* ]]; then
         SRC_DIR_GDB="$SRC_DIR_BINUTILS"
     elif [[ "$GDB_VER" == git* ]]; then
@@ -257,8 +258,8 @@ fi
 step "下载源代码"
 dl_files=()
 
-fetch_source "$BINUTILS_VER" "$SRC_DIR_BINUTILS" "https://${MIRROR}/git/binutils-gdb.git" "https://${MIRROR}/gnu/binutils/binutils-${BINUTILS_VER}.tar.xz"
-fetch_source "$GCC_VER" "$SRC_DIR_GCC" "https://${MIRROR}/git/gcc.git" "https://${MIRROR}/gnu/gcc/gcc-${GCC_VER}/gcc-${GCC_VER}.tar.xz"
+fetch_source "$BINUTILS_VER" "$SRC_DIR_BINUTILS" "https://${MIRROR:-$DEFAULT_MIRROR}/git/binutils-gdb.git" "gnu/binutils/binutils-${BINUTILS_VER}.tar.xz"
+fetch_source "$GCC_VER" "$SRC_DIR_GCC" "https://${MIRROR:-$DEFAULT_MIRROR}/git/gcc.git" "gnu/gcc/gcc-${GCC_VER}/gcc-${GCC_VER}.tar.xz"
 
 download_dl_files "$DOWNLOAD_DIR"
 
@@ -306,7 +307,7 @@ if [[ "$ENABLE_GDB" == true ]]; then
         fi
         if [[ "$BINUTILS_VER" != git* ]]; then
             dl_files=()
-            fetch_source "$GDB_VER" "$SRC_DIR_GDB" "https://${MIRROR}/git/binutils-gdb.git" "https://${MIRROR}/gnu/gdb/gdb-${GDB_VER}.tar.xz" || exit 1
+            fetch_source "$GDB_VER" "$SRC_DIR_GDB" "https://${MIRROR:-$DEFAULT_MIRROR}/git/binutils-gdb.git" "gnu/gdb/gdb-${GDB_VER}.tar.xz" || exit 1
             download_dl_files "$DOWNLOAD_DIR" || exit 1
             extract_dl_files "$DOWNLOAD_DIR" "$SRC_DIR" || exit 1
         fi
