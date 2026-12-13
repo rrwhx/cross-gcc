@@ -131,6 +131,16 @@ class PackageDef:
     # 供 CI 开箱即用地发布; 重型/依赖多的包保留为手动指定
     release_default: bool = False
 
+    @property
+    def archive_url(self) -> str:
+        """下载、构建清单和预览共用同一份归档地址。"""
+        url = (self.source_url or "").replace("{ver}", self.version)
+        if "{gentoo_dir}" in url:
+            filename = url.rsplit("/", 1)[-1]
+            prefix = hashlib.blake2b(filename.encode()).hexdigest()[:2]
+            url = url.replace("{gentoo_dir}", prefix)
+        return url
+
 
 # ---------------------------------------------------------------------------
 # 包注册表
@@ -177,7 +187,8 @@ register(PackageDef(
     name="zlib",
     version="1.3.2",
     description="通用压缩库",
-    source_url="https://github.com/madler/zlib/releases/download/v{ver}/zlib-{ver}.tar.gz",
+    # source_url="https://github.com/madler/zlib/releases/download/v{ver}/zlib-{ver}.tar.gz",
+    source_url="https://mirrors.nju.edu.cn/macports/distfiles/zlib/zlib-{ver}.tar.xz",
     build_system="autotools",
     pkg_type="library",
     # zlib 为手写 configure: 遇到不认识的选项会直接报错退出,
@@ -192,7 +203,8 @@ register(PackageDef(
     name="zlib-ng",
     version="2.3.3",
     description="zlib 高性能替代 (SIMD 优化)",
-    source_url="https://github.com/zlib-ng/zlib-ng/archive/refs/tags/{ver}.tar.gz",
+    # source_url="https://github.com/zlib-ng/zlib-ng/archive/refs/tags/{ver}.tar.gz",
+    source_url="https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/zlib-ng-{ver}.tar.gz",
     build_system="cmake",
     cmake_args=["-DZLIB_COMPAT=OFF", "-DZLIB_ENABLE_TESTS=OFF"],
     pkg_type="library",
@@ -202,7 +214,8 @@ register(PackageDef(
     name="lz4",
     version="1.10.0",
     description="极快无损压缩 (库 + CLI)",
-    source_url="https://github.com/lz4/lz4/archive/refs/tags/v{ver}.tar.gz",
+    # source_url="https://github.com/lz4/lz4/archive/refs/tags/v{ver}.tar.gz",
+    source_url="https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/lz4-{ver}.tar.gz",
     build_system="make",
     pkg_type="library",
     # 同时产出 liblz4.a 与 lz4 CLI, CLI 必须静态否则进不了 initramfs
@@ -214,7 +227,8 @@ register(PackageDef(
     name="zstd",
     version="1.5.7",
     description="Zstandard 压缩 (库 + CLI)",
-    source_url="https://github.com/facebook/zstd/releases/download/v{ver}/zstd-{ver}.tar.gz",
+    # source_url="https://github.com/facebook/zstd/releases/download/v{ver}/zstd-{ver}.tar.gz",
+    source_url="https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/zstd-{ver}.tar.gz",
     # 上游 Makefile 不识别 BUILD_SHARED=no；CMake 提供明确的共享库开关。
     build_system="cmake",
     source_subdir="build/cmake",
@@ -229,7 +243,8 @@ register(PackageDef(
     name="snappy",
     version="1.2.2",
     description="Google 快速压缩",
-    source_url="https://github.com/google/snappy/archive/refs/tags/{ver}.tar.gz",
+    # source_url="https://github.com/google/snappy/archive/refs/tags/{ver}.tar.gz",
+    source_url="https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/snappy-{ver}.tar.gz",
     build_system="cmake",
     cmake_args=["-DSNAPPY_BUILD_TESTS=OFF", "-DSNAPPY_BUILD_BENCHMARKS=OFF"],
     pkg_type="library",
@@ -239,7 +254,8 @@ register(PackageDef(
     name="jemalloc",
     version="5.3.1",
     description="高性能内存分配器",
-    source_url="https://github.com/jemalloc/jemalloc/releases/download/{ver}/jemalloc-{ver}.tar.bz2",
+    # source_url="https://github.com/jemalloc/jemalloc/releases/download/{ver}/jemalloc-{ver}.tar.bz2",
+    source_url="https://mirrors.nju.edu.cn/macports/distfiles/jemalloc/jemalloc-{ver}.tar.bz2",
     build_system="autotools",
     configure_args=["EXTRA_CXXFLAGS=-include stdexcept"],
     pkg_type="library",
@@ -580,7 +596,7 @@ class BuildEngine:
         return dest
 
     def _download_tar(self, pkg: PackageDef) -> Path:
-        url = pkg.source_url.replace("{ver}", pkg.version)
+        url = pkg.archive_url
         # 提取文件名
         fname = url.split("/")[-1]
         archive = self.download_dir / fname
@@ -659,7 +675,7 @@ class BuildEngine:
 
             # 输入元数据 (可复现构建所需的全部输入)
             result.inputs = {
-                "source_url": pkg.source_url.replace("{ver}", pkg.version) if pkg.source_url else "",
+                "source_url": pkg.archive_url,
                 "git_url": pkg.git_url,
                 "git_ref": pkg.git_ref,
                 "git_commit": subprocess.check_output(
@@ -1344,7 +1360,7 @@ def main():
         print("-" * 96)
         for name in names:
             pkg = PACKAGES[name]
-            src = pkg.git_url or pkg.source_url.replace("{ver}", pkg.version)
+            src = pkg.git_url or pkg.archive_url
             if pkg.git_url:
                 src += f" (ref={pkg.git_ref or 'HEAD'})"
             if args.static and not pkg.supports_static:

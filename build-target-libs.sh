@@ -18,12 +18,18 @@ setup_error_trap
 # URL 模板中 {VER} 会被替换为版本号
 # ---------------------------------------------------------------------------
 LIB_DEFS=(
-    "zlib|1.3.2|https://github.com/madler/zlib/releases/download/v{VER}/zlib-{VER}.tar.gz|autotools|"
-    "zlib-ng|2.3.3|https://github.com/zlib-ng/zlib-ng/archive/refs/tags/{VER}.tar.gz|cmake|-DZLIB_COMPAT=OFF -DZLIB_ENABLE_TESTS=OFF"
-    "lz4|1.10.0|https://github.com/lz4/lz4/archive/refs/tags/v{VER}.tar.gz|make|TARGET_OS=Linux"
-    "zstd|1.5.7|https://github.com/facebook/zstd/releases/download/v{VER}/zstd-{VER}.tar.gz|make|UNAME_TARGET_SYSTEM=Linux"
-    "snappy|1.2.2|https://github.com/google/snappy/archive/refs/tags/{VER}.tar.gz|cmake|-DSNAPPY_BUILD_TESTS=OFF -DSNAPPY_BUILD_BENCHMARKS=OFF"
-    "jemalloc|5.3.1|https://github.com/jemalloc/jemalloc/releases/download/{VER}/jemalloc-{VER}.tar.bz2|autotools|'EXTRA_CXXFLAGS=-include stdexcept'"
+    # 原下载地址: https://github.com/madler/zlib/releases/download/v{VER}/zlib-{VER}.tar.gz
+    "zlib|1.3.2|https://mirrors.nju.edu.cn/macports/distfiles/zlib/zlib-{VER}.tar.xz|autotools|"
+    # 原下载地址: https://github.com/zlib-ng/zlib-ng/archive/refs/tags/{VER}.tar.gz
+    "zlib-ng|2.3.3|https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/zlib-ng-{VER}.tar.gz|cmake|-DZLIB_COMPAT=OFF -DZLIB_ENABLE_TESTS=OFF"
+    # 原下载地址: https://github.com/lz4/lz4/archive/refs/tags/v{VER}.tar.gz
+    "lz4|1.10.0|https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/lz4-{VER}.tar.gz|make|TARGET_OS=Linux"
+    # 原下载地址: https://github.com/facebook/zstd/releases/download/v{VER}/zstd-{VER}.tar.gz
+    "zstd|1.5.7|https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/zstd-{VER}.tar.gz|make|UNAME_TARGET_SYSTEM=Linux"
+    # 原下载地址: https://github.com/google/snappy/archive/refs/tags/{VER}.tar.gz
+    "snappy|1.2.2|https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/snappy-{VER}.tar.gz|cmake|-DSNAPPY_BUILD_TESTS=OFF -DSNAPPY_BUILD_BENCHMARKS=OFF"
+    # 原下载地址: https://github.com/jemalloc/jemalloc/releases/download/{VER}/jemalloc-{VER}.tar.bz2
+    "jemalloc|5.3.1|https://mirrors.nju.edu.cn/macports/distfiles/jemalloc/jemalloc-{VER}.tar.bz2|autotools|'EXTRA_CXXFLAGS=-include stdexcept'"
 )
 
 # ---------------------------------------------------------------------------

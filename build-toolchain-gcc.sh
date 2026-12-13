@@ -338,7 +338,8 @@ fetch_source "$LINUX_VER" "$SRC_DIR_LINUX" "https://${MIRROR}/git/linux.git" "ht
 if [[ "$LIBC" == "glibc" ]]; then
     fetch_source "$GLIBC_VER" "$SRC_DIR_GLIBC" "https://${MIRROR}/git/glibc.git" "https://${MIRROR}/gnu/glibc/glibc-${GLIBC_VER}.tar.xz"
 elif [[ "$LIBC" == "musl" ]]; then
-    fetch_source "$MUSL_VER" "$SRC_DIR_MUSL" "https://github.com/kraj/musl" "https://musl.libc.org/releases/musl-${MUSL_VER}.tar.gz"
+    # 原下载地址: https://musl.libc.org/releases/musl-${MUSL_VER}.tar.gz
+    fetch_source "$MUSL_VER" "$SRC_DIR_MUSL" "https://github.com/kraj/musl" "https://mirrors.nju.edu.cn/macports/distfiles/musl/musl-${MUSL_VER}.tar.gz"
 fi
 
 download_dl_files "$DOWNLOAD_DIR"

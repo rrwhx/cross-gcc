@@ -170,7 +170,8 @@ if [ -n "$gettext_file" ]; then
 fi
 
 if [ -n "$isl_file" ]; then
-    download_file "https://gcc.gnu.org/pub/gcc/infrastructure/${isl_file}" "$isl_file" || exit 1
+    # download_file "https://gcc.gnu.org/pub/gcc/infrastructure/${isl_file}" "$isl_file" || exit 1
+    download_file "https://mirrors.nju.edu.cn/sourceware/gcc/infrastructure/${isl_file}" "$isl_file" || exit 1
 fi
 
 # 运行原始脚本（跳过下载）

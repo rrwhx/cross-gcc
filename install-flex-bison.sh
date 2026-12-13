@@ -86,7 +86,8 @@ done
 
 require_positive_integer "构建线程数" "$JOBS"
 
-FLEX_URL="https://github.com/westes/flex/releases/download/v${FLEX_VER}/flex-${FLEX_VER}.tar.gz"
+# FLEX_URL="https://github.com/westes/flex/releases/download/v${FLEX_VER}/flex-${FLEX_VER}.tar.gz"
+FLEX_URL="https://mirrors.tuna.tsinghua.edu.cn/gentoo/distfiles/{gentoo_dir}/flex-${FLEX_VER}.tar.gz"
 BISON_URL="https://mirrors.tuna.tsinghua.edu.cn/gnu/bison/bison-${BISON_VER}.tar.xz"
 TEXINFO_URL="https://mirrors.tuna.tsinghua.edu.cn/gnu/texinfo/texinfo-${TEXINFO_VER}.tar.xz"
 GMP_URL="https://mirrors.tuna.tsinghua.edu.cn/gnu/gmp/gmp-${GMP_VER}.tar.xz"

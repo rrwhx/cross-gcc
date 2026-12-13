@@ -70,6 +70,18 @@ download() {
     if [[ -f "$dest" ]]; then
         info "已存在: ${dest}，跳过下载"
     else
+        # Gentoo 镜像用归档文件名的 BLAKE2b 前两位分目录，版本替换后才能确定路径。
+        if [[ "$url" == *'{gentoo_dir}'* ]]; then
+            local filename="${url##*/}" key
+            if command -v b2sum >/dev/null; then
+                key=$(printf '%s' "$filename" | b2sum)
+            elif command -v python3 >/dev/null; then
+                key=$(python3 -c 'import hashlib, sys; print(hashlib.blake2b(sys.argv[1].encode()).hexdigest())' "$filename")
+            else
+                error "解析 Gentoo 镜像目录需要 b2sum 或 python3"
+            fi
+            url="${url//\{gentoo_dir\}/${key:0:2}}"
+        fi
         info "下载 $url ..."
         [[ ! -d "$dest" ]] || error "下载目标是目录: $dest"
         local temp_file

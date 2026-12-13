@@ -231,7 +231,8 @@ dl_files=()
 
 fetch_source "$BINUTILS_VER" "$SRC_DIR_BINUTILS" "https://${MIRROR}/git/binutils-gdb.git" "https://${MIRROR}/gnu/binutils/binutils-${BINUTILS_VER}.tar.xz"
 fetch_source "$GCC_VER" "$SRC_DIR_GCC" "https://${MIRROR}/git/gcc.git" "https://${MIRROR}/gnu/gcc/gcc-${GCC_VER}/gcc-${GCC_VER}.tar.xz"
-fetch_source "$NEWLIB_VER" "$SRC_DIR_NEWLIB" "https://sourceware.org/git/newlib-cygwin.git" "https://sourceware.org/pub/newlib/newlib-${NEWLIB_VER}.tar.gz"
+# 原下载地址: https://sourceware.org/pub/newlib/newlib-${NEWLIB_VER}.tar.gz
+fetch_source "$NEWLIB_VER" "$SRC_DIR_NEWLIB" "https://sourceware.org/git/newlib-cygwin.git" "https://mirrors.nju.edu.cn/sourceware/newlib/newlib-${NEWLIB_VER}.tar.gz"
 
 # newlib 支持通过 NEWLIB_ARCHIVE 环境变量使用本地归档 (仅 release 版本)
 if [[ "$NEWLIB_VER" != git* ]]; then
