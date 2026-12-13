@@ -52,6 +52,13 @@ get_mirrors() {
             # 原地址 https://github.com/madler/zlib/releases/download/v$ver/zlib-$ver.tar.gz 与当前缓存格式不同。
             cn=("$macports/zlib/$file" "$tuna/$gentoo")
             global=("https://github.com/madler/zlib/releases/download/v$ver/$file" "https://distfiles.macports.org/zlib/$file") ;;
+        mbw)
+            local debian="debian/pool/main/m/mbw/mbw_${ver}.orig.tar.gz"
+            cn=("$bfsu/$debian" "$tuna/$debian")
+            global=("https://github.com/raas/mbw/archive/refs/tags/v$ver.tar.gz" "https://deb.debian.org/$debian") ;;
+        sqlite3)
+            cn=("$macports/sqlite3/$file")
+            global=("https://sqlite.org/2026/$file" "https://distfiles.macports.org/sqlite3/$file") ;;
         jemalloc)
             cn=("$macports/jemalloc/$file")
             global=("https://github.com/jemalloc/jemalloc/releases/download/$ver/$file") ;;

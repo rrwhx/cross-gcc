@@ -62,6 +62,7 @@ class PackageDef:
     # 源码获取
     source_url: str = ""          # 自定义下载地址
     archive_ext: str = ""         # 内置镜像组的归档后缀
+    archive_stem: str = ""        # 不含后缀的归档名，默认为“包名-版本”
     git_url: str = ""             # git clone
     git_ref: str = ""             # branch/tag/完整提交 SHA，空值表示远端 HEAD
     git_recursive: bool = False
@@ -135,7 +136,8 @@ class PackageDef:
     @property
     def archive_name(self) -> str:
         if self.archive_ext:
-            return f"{self.name}-{self.version}.{self.archive_ext}"
+            stem = self.archive_stem or f"{self.name}-{self.version}"
+            return f"{stem}.{self.archive_ext}"
         return self.source_url.replace("{ver}", self.version).rsplit("/", 1)[-1]
 
     def archive_source(self, env, dest=None) -> str:
@@ -231,6 +233,7 @@ register(PackageDef(
     build_system="cmake",
     cmake_args=["-DZLIB_COMPAT=OFF", "-DZLIB_ENABLE_TESTS=OFF"],
     pkg_type="library",
+    release_default=True,
 ))
 
 register(PackageDef(
@@ -258,6 +261,7 @@ register(PackageDef(
     pkg_type="library",
     # 同时产出 libzstd.a 与 zstd CLI
     static_link_exe=True,
+    release_default=True,
 ))
 
 register(PackageDef(
@@ -268,6 +272,7 @@ register(PackageDef(
     build_system="cmake",
     cmake_args=["-DSNAPPY_BUILD_TESTS=OFF", "-DSNAPPY_BUILD_BENCHMARKS=OFF"],
     pkg_type="library",
+    release_default=True,
 ))
 
 register(PackageDef(
@@ -280,7 +285,34 @@ register(PackageDef(
     pkg_type="library",
 ))
 
-# ======================== 可执行程序 (编解码/性能) ========================
+# ======================== 可执行程序 ========================
+
+register(PackageDef(
+    name="mbw",
+    version="2.0",
+    description="内存带宽测试",
+    archive_ext="tar.gz",
+    build_system="make",
+    pkg_type="executable",
+    make_args=["mbw", "CFLAGS=-O2"],
+    has_install_target=False,
+    install_files={"mbw": "/usr/bin/mbw"},
+    release_default=True,
+))
+
+register(PackageDef(
+    name="sqlite3",
+    version="3.55.0",
+    description="SQLite 数据库 (库 + CLI)",
+    archive_ext="tar.gz",
+    archive_stem="sqlite-autoconf-3550000",
+    build_system="autotools",
+    pkg_type="executable",
+    # 静态 CLI 由 SQLite 自身控制，不依赖目标环境的行编辑库和动态扩展。
+    static_args=["--static-cli-shell", "--disable-readline", "--disable-load-extension"],
+    static_link_exe=False,
+    release_default=True,
+))
 
 register(PackageDef(
     name="x264",
@@ -1114,9 +1146,16 @@ class BuildEngine:
 
         entries = []
         for p in sorted(paths):
+            if p.is_symlink() or not p.is_file():
+                continue
+            # 在计算清单大小和哈希前处理本包安装的 ELF 程序，跳过脚本、库和链接。
+            if (self.install and self.args.strip and p.parent.name in ("bin", "sbin")
+                    and os.access(p, os.X_OK) and self._is_elf(p)):
+                cmd = [self.env.get("STRIP", "strip"), str(p)]
+                result.commands.append(shlex.join(cmd))
+                if run_cmd(cmd, env=self.env).returncode != 0:
+                    raise RuntimeError(f"strip 失败: {p}")
             try:
-                if p.is_symlink() or not p.is_file():
-                    continue
                 data = p.read_bytes()
                 entries.append({
                     "path": str(p),
@@ -1266,6 +1305,7 @@ def main():
     parser.add_argument("--static", action="store_true", help="静态链接 (一等公民)")
     parser.add_argument("--shared", action="store_true", help="动态链接 (默认)")
     parser.add_argument("--no-install", action="store_true", help="仅构建不安装")
+    parser.add_argument("--strip", action="store_true", help="对安装到 bin、sbin 的 ELF 程序执行 strip")
     parser.add_argument("--install-dir", default="", help="安装目录 (默认: sysroot 或 build/_install)")
     parser.add_argument("--work-dir", default=".", help="工作目录 (默认: 当前目录)")
     parser.add_argument("--download-dir", default="", help="下载目录 (默认: <work-dir>/downloads)")

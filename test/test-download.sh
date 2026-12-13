@@ -28,7 +28,9 @@ chmod +x "$tmp/curl"
 
 ./build-toolchain-gcc-batch.sh --help >/dev/null
 ./build-target-libs.sh --list >/dev/null
-./build-packages.py --native --only zstd --dry-run >/dev/null
+./build-packages.py --native --release --static --strip --dry-run > "$tmp/plan"
+grep -Eq '^mbw +.*/mbw_[0-9.]+\.orig\.tar\.gz$' "$tmp/plan"
+grep -Eq '^sqlite3 +.*/sqlite-autoconf-[0-9]+\.tar\.gz$' "$tmp/plan"
 [[ ! -e "$tmp/requests" ]]
 
 # 自动探测一次，父子进程共享；手动镜像置顶且不重复。

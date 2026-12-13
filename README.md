@@ -181,6 +181,19 @@ LLVM 批量入口每次只接受一个版本，可同时构建多个架构。构
     --only zlib --only zstd
 ```
 
+#### 6. 构建静态程序发布包的安装树
+
+```bash
+target=riscv64-linux-gnu
+./build-packages.py --release --static --strip \
+    --target "$target" --toolchain-dir "./cross-$target" \
+    --install-dir "./staging-$target" --manifest "manifests/$target.json"
+```
+
+`--release` 选择默认的九个包。要单独构建某些包，可将它替换为 `--only mbw,sqlite3,zstd`。
+`--strip` 使用目标工具链的 strip 处理本次安装在 `bin/` 和 `sbin/` 下的 ELF 程序，
+保留静态库、脚本和符号链接。清单记录处理后的文件大小和 SHA256。
+
 ---
 
 ### 通用选项
@@ -488,6 +501,23 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 
 各工作流按标签串行更新滚动 Release，保留固定下载地址。发布时覆盖同名附件，提供 `VERSIONS.txt` 和 `SHA256SUMS.txt`。
 远端附件全部通过 SHA256 校验后，CI 将对应的 `latest-*` 标签移到构建提交，再清理本工作流已停发的包，保留其他手动上传的附件。
+
+#### 程序与静态库
+
+`latest-programs` 为 riscv64、aarch64 和 x86_64 分别发布一个安装树。默认包含以下内容。
+
+| 类型 | 包 |
+|------|----|
+| 基准测试程序 | `coremark`（CPU）、`fio`（I/O）、`mbw`（内存带宽） |
+| 命令行程序、静态库和头文件 | `lz4`、`zstd`、`sqlite3` |
+| 静态库和头文件 | `zlib`、`zlib-ng`、`snappy` |
+
+手动运行工作流时，`packages` 指定的列表会替换默认集。使用默认包时请注意以下几点。
+
+- 静态 SQLite CLI 关闭了 readline 和动态扩展加载。
+- `zlib-ng` 使用独立的 `libz-ng.a`，可与 `zlib` 同时安装和链接。两者有同名类型定义，
+  请在不同的源文件中分别包含 `zlib-ng.h` 和 `zlib.h`。
+- `mbw` 使用上游 `v2.0` 发布归档，其内置帮助仍显示 `v1.5`。
 
 #### Linux 内核发布包
 

@@ -65,28 +65,20 @@ jobs:
       - name: List available packages
         run: ./build-packages.py --list
 
-      # 默认发布集 (--release): zlib / lz4 / coremark —— 三个典型且构建简单的包,
-      # 覆盖 tarball+autotools / tarball+make / git+make 三种组合
-      # 静态链接是一等公民: 产物全静态, 可直接丢进 initramfs / QEMU 跑
-      # 重型包 (x264/x265 等) 不进默认集, 可用 workflow_dispatch 的 packages 输入指定
+      # 默认发布集由 build-packages.py 维护，手动运行时可指定其他包。
       - name: Build packages (static)
+        env:
+          PKGS: ${{ github.event.inputs.packages }}
         run: |
-          PKGS="${{ github.event.inputs.packages }}"
-          if [ -n "$PKGS" ]; then
-            ./build-packages.py --only "$PKGS" \
-              --target ${{ matrix.target }} \
-              --toolchain-dir ./cross-${{ matrix.target }} \
-              --static \
-              --install-dir ./staging-${{ matrix.target }} \
-              --manifest manifests/${{ matrix.target }}.json
-          else
-            ./build-packages.py --release \
-              --target ${{ matrix.target }} \
-              --toolchain-dir ./cross-${{ matrix.target }} \
-              --static \
-              --install-dir ./staging-${{ matrix.target }} \
-              --manifest manifests/${{ matrix.target }}.json
+          selection=(--release)
+          if [[ -n "$PKGS" ]]; then
+            selection=(--only "$PKGS")
           fi
+          ./build-packages.py "${selection[@]}" --static --strip \
+            --target ${{ matrix.target }} \
+            --toolchain-dir ./cross-${{ matrix.target }} \
+            --install-dir ./staging-${{ matrix.target }} \
+            --manifest manifests/${{ matrix.target }}.json
 
       - name: Collect artifacts
         run: |
@@ -196,17 +188,14 @@ jobs:
           body: |
             ## 交叉编译的程序与库
 
-            由 `build-packages.py` 构建，**全部静态链接**，可直接放入 initramfs 或经 QEMU 运行。
+            由 `build-packages.py` 构建，ELF 程序均静态链接并执行了 `strip`，可直接放入 initramfs 或经 QEMU 运行。
 
             ### 默认发布集
-            | 包 | 类型 | 构建方式 |
-            |------|------|------|
-            | `zlib` | 库 | tarball + autotools |
-            | `lz4` | 库 + CLI | tarball + make |
-            | `coremark` | 可执行 | git + make |
+            - 基准测试程序：`coremark`、`fio`、`mbw`
+            - 命令行程序及静态库：`lz4`、`zstd`、`sqlite3`
+            - 静态库及头文件：`zlib`、`zlib-ng`、`snappy`
 
-            > 其余包 (x264/x265/jemalloc/zstd/snappy/zlib-ng 等) 已内置定义，
-            > 可通过 workflow_dispatch 的 `packages` 输入指定构建。
+            手动运行可通过 `packages` 指定构建列表，实际内容见包内清单。
 
             ### 产物说明
             | 文件 | 说明 |
@@ -218,7 +207,7 @@ jobs:
             ### 包内布局 (保留安装后的目录层次)
             ```
             programs-<target>/
-            ├── usr/bin/          可执行程序 (原名, 无前缀): fio、lz4、coremark ...
+            ├── usr/bin/          可执行程序和辅助脚本
             ├── usr/lib/          静态库 (.a) 与 pkgconfig
             ├── usr/include/      头文件
             ├── bin/              仅 --no-install 构建的程序会落在这里
