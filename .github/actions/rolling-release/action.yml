@@ -1,0 +1,52 @@
+name: Publish rolling release
+description: 更新固定名称的 Release，校验远端附件后同步标签并清理旧包
+inputs:
+  tag_name:
+    description: 滚动发布标签
+    required: true
+  name:
+    description: 发布标题
+    required: true
+  body:
+    description: 发布说明
+    required: true
+  make_latest:
+    description: 是否设为仓库的最新发布
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Check release files and generate checksums
+      shell: bash
+      run: |
+        cd release || exit 1
+        shopt -s nullglob
+        packages=(*.tar.gz *.tar.xz)
+        [[ ${#packages[@]} -gt 0 ]] || { echo "::error::没有待发布的包"; exit 1; }
+        for file in "${packages[@]}" VERSIONS.txt; do
+          [[ -s "$file" ]] || { echo "::error::缺少发布文件或文件为空: $file"; exit 1; }
+        done
+        sha256sum -- "${packages[@]}" VERSIONS.txt > SHA256SUMS.txt
+
+    - name: Create or update release
+      id: publish
+      uses: softprops/action-gh-release@v2
+      with:
+        tag_name: ${{ inputs.tag_name }}
+        target_commitish: ${{ github.sha }}
+        name: ${{ inputs.name }}
+        body: ${{ inputs.body }}
+        files: release/*
+        fail_on_unmatched_files: true
+        overwrite_files: true
+        make_latest: ${{ inputs.make_latest }}
+        prerelease: false
+
+    - name: Verify uploaded files, update tag and remove obsolete packages
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag_name }}
+        RELEASE_ID: ${{ steps.publish.outputs.id }}
+      run: bash "$GITHUB_ACTION_PATH/finalize.sh"

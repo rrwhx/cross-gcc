@@ -6,6 +6,7 @@ on:
     paths:
       - 'versions.env'
       - 'build-packages.py'
+      - '.github/actions/rolling-release/**'
       - '.github/workflows/build-programs.yml'
   pull_request:
     branches: [main, master]
@@ -19,6 +20,8 @@ on:
 jobs:
   build-programs:
     runs-on: ubuntu-22.04
+    env:
+      PACKAGE: programs-${{ matrix.target }}
 
     strategy:
       fail-fast: false
@@ -81,7 +84,7 @@ jobs:
 
       - name: Collect artifacts
         run: |
-          DIST=dist/${{ matrix.arch }}
+          DIST="dist/$PACKAGE"
           mkdir -p "$DIST"
           # 已安装的内容: 原样保留安装后的目录层次。
           # 库必须保持 usr/lib + usr/include + pkgconfig 的相对布局才能用;
@@ -92,7 +95,7 @@ jobs:
           # 未安装的构建 (--no-install): 直接拷贝目标程序到 bin/, 保留原名
           python3 - <<'PY'
           import json, os, pathlib, shutil
-          dist = pathlib.Path("dist") / os.environ["ARCH"]
+          dist = pathlib.Path("dist") / os.environ["PACKAGE"]
           for m in pathlib.Path("manifests").glob("*.json"):
               for pkg in json.loads(m.read_text())["packages"]:
                   if not pkg["success"] or pkg["inputs"].get("installed", True):
@@ -108,11 +111,9 @@ jobs:
                       print(f"{dest_dir / src.name}  ({o['size']} bytes)")
           PY
           mkdir -p "$DIST/manifests"
-          cp manifests/*.json "$DIST/manifests/" || true
+          cp "manifests/${{ matrix.target }}.json" "$DIST/manifests/"
           echo "=== 发布树 ==="
           find "$DIST" -type f | sort
-        env:
-          ARCH: ${{ matrix.arch }}
 
       - name: Verify static linking
         run: |
@@ -131,21 +132,22 @@ jobs:
                 esac
                 ;;
             esac
-          done < <(find dist/${{ matrix.arch }} -type f)
+          done < <(find "dist/$PACKAGE" -type f)
           echo "已检查 $checked 个 ELF 可执行文件"
           [ "$checked" -gt 0 ] || { echo "::error::未找到任何可执行产物, 构建可能异常"; exit 1; }
           exit $fail
 
       - name: Package
         run: |
-          tar -czf ${{ matrix.arch }}-programs.tar.gz -C dist ${{ matrix.arch }}
-          ls -lh ${{ matrix.arch }}-programs.tar.gz
+          tar -czf "$PACKAGE.tar.gz" -C dist "$PACKAGE"
+          ls -lh "$PACKAGE.tar.gz"
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: programs-${{ matrix.arch }}
-          path: ${{ matrix.arch }}-programs.tar.gz
+          path: ${{ env.PACKAGE }}.tar.gz
+          archive: false
+          if-no-files-found: error
           retention-days: 7
 
   release:
@@ -154,26 +156,34 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
       contents: write
+    concurrency:
+      group: release-latest-programs
+      cancel-in-progress: false
 
     steps:
+      - uses: actions/checkout@v5
+
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
-          path: artifacts/
+          pattern: 'programs-{riscv64,aarch64,x86_64}-linux-gnu.tar.gz'
+          path: release/
+          merge-multiple: true
 
       - name: Prepare release files
         run: |
-          mkdir -p release
-          cp artifacts/programs-*/*.tar.gz release/
+          cd release
+          for target in {riscv64,aarch64,x86_64}-linux-gnu; do
+            tar -tzf "programs-$target.tar.gz" "programs-$target/manifests/$target.json"
+          done
           {
+            echo "Repository  : $GITHUB_SHA"
             echo "Built (UTC) : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "Linkage     : static (交叉编译产物全静态链接)"
-          } > release/VERSIONS.txt
-          ( cd release && rm -f SHA256SUMS.txt && sha256sum -- * > SHA256SUMS.txt )
-          ls -lh release/
+          } > VERSIONS.txt
 
-      - name: Create or Update Release
-        uses: softprops/action-gh-release@v2
+      - name: Publish programs
+        uses: ./.github/actions/rolling-release
         with:
           tag_name: latest-programs
           name: "Cross-built Programs & Libraries"
@@ -195,13 +205,13 @@ jobs:
             ### 产物说明
             | 文件 | 说明 |
             |------|------|
-            | `<arch>-programs.tar.gz` | 该架构的安装树 + 构建清单 |
+            | `programs-<target>.tar.gz` | 目标三元组对应的安装树和构建清单 |
             | `SHA256SUMS.txt` | 所有文件的 SHA256 校验和 |
             | `VERSIONS.txt` | 构建时间与链接方式 |
 
             ### 包内布局 (保留安装后的目录层次)
             ```
-            <arch>/
+            programs-<target>/
             ├── usr/bin/          可执行程序 (原名, 无前缀): fio、lz4、coremark ...
             ├── usr/lib/          静态库 (.a) 与 pkgconfig
             ├── usr/include/      头文件
@@ -211,8 +221,9 @@ jobs:
 
             库保留完整层次, 可直接当 sysroot 追加使用:
             ```
-            tar -xzf riscv64-programs.tar.gz
-            riscv64-linux-gnu-gcc -I riscv64/usr/include -L riscv64/usr/lib prog.c -lz -static
+            tar -xzf programs-riscv64-linux-gnu.tar.gz
+            root=programs-riscv64-linux-gnu
+            riscv64-linux-gnu-gcc -I "$root/usr/include" -L "$root/usr/lib" prog.c -lz -static
             ```
 
             构建清单 (`manifests/*.json`) 记录了源码 URL/ref、编译器、
@@ -220,9 +231,3 @@ jobs:
 
             ### 支持架构
             riscv64, aarch64, x86_64
-          files: release/*
-          overwrite_files: true
-          make_latest: false
-          prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

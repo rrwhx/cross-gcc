@@ -12,6 +12,7 @@ on:
       - 'install-prerequisites.sh'
       - 'get-latest-versions.sh'
       - 'test-toolchain.sh'
+      - '.github/actions/rolling-release/**'
       - '.github/workflows/build.yml'
   pull_request:
     branches: [main, master]
@@ -24,6 +25,7 @@ on:
       - 'install-prerequisites.sh'
       - 'get-latest-versions.sh'
       - 'test-toolchain.sh'
+      - '.github/actions/rolling-release/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
@@ -275,6 +277,7 @@ jobs:
         with:
           name: ${{ matrix.arch }}-${{ matrix.libc }}-toolchain
           path: cross-*.tar.xz
+          if-no-files-found: error
           retention-days: 7
 
   release:
@@ -283,6 +286,9 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
       contents: write
+    concurrency:
+      group: release-latest-toolchain
+      cancel-in-progress: false
 
     steps:
       - name: Checkout code
@@ -293,9 +299,6 @@ jobs:
         with:
           path: artifacts/
           merge-multiple: true
-
-      - name: List files
-        run: ls -lhR artifacts/
 
       # 直接采用 build 侧实际使用的版本, 不在这里重新 fetch:
       # 重新取有可能与构建时不一致, 说明就会与产物不符。
@@ -315,8 +318,19 @@ jobs:
           esac
           echo "VERSION_NOTE=$note" >> "$GITHUB_ENV"
 
-      - name: Create or Update Release
-        uses: softprops/action-gh-release@v2
+      - name: Prepare release files
+        run: |
+          mkdir release
+          for target in {riscv64,riscv32,loongarch64,aarch64,x86_64}-linux-gnu riscv64-linux-musl riscv64-unknown-elf; do
+            mv "artifacts/cross-$target.tar.xz" release/
+          done
+          {
+            echo "GITHUB_SHA=$GITHUB_SHA"
+            cat artifacts/versions.txt
+          } > release/VERSIONS.txt
+
+      - name: Publish toolchains
+        uses: ./.github/actions/rolling-release
         with:
           tag_name: latest-toolchain
           name: "Latest Toolchain Build"
@@ -347,10 +361,7 @@ jobs:
             | loongarch64 | glibc |
             | aarch64 | glibc |
             | x86_64 | glibc |
-          files: artifacts/*.tar.xz
-          overwrite_files: true
-          make_latest: true
-          prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+            各工具链的构建版本见 `VERSIONS.txt`，下载后可用 `SHA256SUMS.txt` 校验。
+          make_latest: 'true'
 

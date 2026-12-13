@@ -12,6 +12,7 @@ on:
       - 'lib.sh'
       - 'test/test-kernel-packages.sh'
       - 'test/test-qemu-run.sh'
+      - '.github/actions/rolling-release/**'
       - '.github/workflows/build-kernel-boot-bundles.yml'
   pull_request:
     branches: [main, master]
@@ -135,32 +136,33 @@ jobs:
             echo "::group::构建 $bundle"
             ./build-kernel.sh --arch "$ARCH" --cross-compile "$CROSS_PREFIX" \
               --linux-ver "$LINUX_VER" "${options[@]}" \
-              --build-dir "build-$bundle" --log-dir "logs-$bundle" --output "$bundle"
+              --build-dir "build-$bundle" --log-dir "logs-$bundle" --output "$bundle/boot"
             echo "::endgroup::"
 
             release=$(<"build-$bundle/include/config/kernel.release")
             [[ -n "$release" ]] || error "$bundle 缺少内核发行版本"
             clean_build_dir "build-$bundle" "logs-$bundle" true
-            config_sha=$(sha256sum "$bundle/config" | cut -d' ' -f1)
+            mkdir -p "$bundle/bin" "$bundle/manifests"
+            config_sha=$(sha256sum "$bundle/boot/config" | cut -d' ' -f1)
             {
               cat VERSIONS.txt
               echo "Kernel release : $release"
               echo "Config SHA256  : $config_sha"
-            } > "$bundle/VERSIONS.txt"
-            cp "initrd-$ARCH.cpio" "$bundle/initrd.cpio"
-            cp -p "busybox-$ARCH" "$bundle/busybox"
-            cp -p "coremark-$ARCH" "$bundle/coremark"
+            } > "$bundle/manifests/image.txt"
+            cp "initrd-$ARCH.cpio" "$bundle/boot/initrd.cpio"
+            cp -p "busybox-$ARCH" "$bundle/bin/busybox"
+            cp -p "coremark-$ARCH" "$bundle/bin/coremark"
             write_qemu_boot_script "$ARCH" "$bundle"
 
-            # 三个包可以解压到同一目录，互不覆盖文件。
-            tar -czf "$image" --exclude="$bundle/build" --exclude="$bundle/lib" "$bundle"
+            # 每个包只携带自己的文件和清单，解压顺序不限。
             if [[ "$variant" == standard ]]; then
-              modules="$bundle/lib/modules/$release"
-              cp "$bundle/VERSIONS.txt" "$bundle/build/"
-              cp "$bundle/VERSIONS.txt" "$modules/"
-              tar -czf "linux-headers-$ARCH.tar.gz" "$bundle/build"
-              tar -czf "linux-modules-$ARCH.tar.gz" "$modules"
+              mv "$bundle/boot/"{build,lib} "$bundle/"
+              cp "$bundle/manifests/"{image,headers}.txt
+              cp "$bundle/manifests/"{image,modules}.txt
+              tar -czf "linux-headers-$ARCH.tar.gz" "$bundle/build" "$bundle/manifests/headers.txt"
+              tar -czf "linux-modules-$ARCH.tar.gz" "$bundle/lib/modules/$release" "$bundle/manifests/modules.txt"
             fi
+            tar -czf "$image" "$bundle/boot.sh" "$bundle/boot" "$bundle/bin" "$bundle/manifests/image.txt"
           done
 
       - name: Test standalone images and load an external module
@@ -205,6 +207,9 @@ jobs:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
       contents: write
+    concurrency:
+      group: release-${{ matrix.tag }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
@@ -214,7 +219,7 @@ jobs:
             tag: latest-images
             title: Linux Kernel Packages
             notes: |
-              同架构的三个包可按需解压到同一个目录。请核对各包的 `VERSIONS.txt`，使用同一次构建的产物。
+              同架构的三个包可按需解压到同一个目录。请核对 `manifests/` 下的 `image.txt`、`headers.txt` 和 `modules.txt`，使用同一次构建的产物。
 
               - `linux-headers-<arch>.tar.gz` 提供 `linux-<arch>/build/`，已在 Linux x86_64 宿主机上交叉编译外部模块，并在 QEMU 中验证加载和卸载。
               - `linux-modules-<arch>.tar.gz` 提供 `linux-<arch>/lib/modules/<kernel.release>/` 下的模块及依赖索引，需自行放入客户机。
@@ -228,6 +233,8 @@ jobs:
       BUSYBOX_VER: ${{ needs.prepare.outputs.busybox }}
 
     steps:
+      - uses: actions/checkout@v5
+
       - uses: actions/download-artifact@v8
         with:
           # 精确匹配架构，避免标准镜像同时匹配到 image-min。
@@ -243,24 +250,21 @@ jobs:
           # 任一架构缺包或混用了不同批次的包都不能发布。
           for arch in riscv64 aarch64 x86_64 loongarch64; do
             bundle="linux$SUFFIX-$arch"
-            versions=$(tar -xOzf "linux-image$SUFFIX-$arch.tar.gz" "$bundle/VERSIONS.txt")
+            versions=$(tar -xOzf "linux-image$SUFFIX-$arch.tar.gz" "$bundle/manifests/image.txt")
             [[ -n "$versions" ]] || { echo "::error::$bundle 缺少版本信息" >&2; exit 1; }
             if [[ -z "$SUFFIX" ]]; then
-              headers=$(tar -xOzf "linux-headers-$arch.tar.gz" "$bundle/build/VERSIONS.txt")
-              modules=$(tar -xOzf "linux-modules-$arch.tar.gz" --wildcards "$bundle/lib/modules/*/VERSIONS.txt")
-              [[ "$versions" == "$headers" && "$versions" == "$modules" ]] || {
-                echo "::error::$arch 三个包的构建信息不一致" >&2
-                exit 1
-              }
+              for kind in headers modules; do
+                other=$(tar -xOzf "linux-$kind-$arch.tar.gz" "$bundle/manifests/$kind.txt")
+                [[ "$versions" == "$other" ]] || { echo "::error::$arch 的 $kind 包与镜像构建信息不一致" >&2; exit 1; }
+              done
             fi
             echo "[$bundle]"
             echo "$versions"
             echo
           done > VERSIONS.txt
-          sha256sum -- *.tar.gz VERSIONS.txt > SHA256SUMS.txt
 
-      - name: Create or update release
-        uses: softprops/action-gh-release@v2
+      - name: Publish kernel packages
+        uses: ./.github/actions/rolling-release
         with:
           tag_name: ${{ matrix.tag }}
           name: ${{ matrix.title }}
@@ -274,12 +278,12 @@ jobs:
             |------|------|
             | Linux Kernel | `${{ env.LINUX_VER }}` (最新稳定发布版) |
             | BusyBox | `${{ env.BUSYBOX_VER }}` |
-            | CoreMark | 具体提交见各架构的 `VERSIONS.txt`，initrd 内置 `/root/coremark` |
+            | CoreMark | 具体提交见 `manifests/image.txt`，initrd 内置 `/root/coremark` |
 
             ### 发布附件
             | 文件 | 说明 |
             |------|------|
-            | `linux-image${{ matrix.suffix }}-<arch>.tar.gz` | 解压到 `linux${{ matrix.suffix }}-<arch>/`，包含 `boot.sh`、内核镜像、`config`、`System.map`、`initrd.cpio`、`busybox`、`coremark` 和 `VERSIONS.txt` |
+            | `linux-image${{ matrix.suffix }}-<arch>.tar.gz` | 解压到 `linux${{ matrix.suffix }}-<arch>/`。运行 `boot.sh` 启动，`boot/` 存放内核、配置和 initramfs，`bin/` 存放目标架构的 BusyBox 和 CoreMark，`manifests/image.txt` 记录构建信息 |
             | `SHA256SUMS.txt` | 全部发布包和版本说明的 SHA256 校验和 |
             | `VERSIONS.txt` | 各架构的构建标识、内核发行版本、配置 SHA256、工具链、BusyBox、CoreMark 和仓库提交及构建时间 |
 
@@ -294,9 +298,3 @@ jobs:
 
             ### 支持架构
             riscv64, aarch64, x86_64, loongarch64
-          files: release/*
-          overwrite_files: true
-          make_latest: false
-          prerelease: false
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

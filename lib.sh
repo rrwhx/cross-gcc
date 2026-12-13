@@ -513,7 +513,7 @@ write_qemu_boot_script() {
         *) error "不支持的启动包架构: $arch" ;;
     esac
     kernel=$(kernel_image_name "$arch")
-    [[ -s "$bundle/$kernel" && -s "$bundle/initrd.cpio" ]] || error "启动包缺少 $kernel 或 initrd.cpio"
+    [[ -s "$bundle/boot/$kernel" && -s "$bundle/boot/initrd.cpio" ]] || error "启动包的 boot/ 缺少 $kernel 或 initrd.cpio"
 
     cat > "$bundle/boot.sh" <<EOF
 #!/usr/bin/env bash
@@ -526,7 +526,7 @@ if (( \$# )); then
     cmdline+=" -- \$*"
 fi
 exec qemu-system-$arch -M $machine -cpu $cpu -m 1G -nographic -no-reboot -nic none \\
-    -kernel $kernel -initrd initrd.cpio -append "\$cmdline"
+    -kernel boot/$kernel -initrd boot/initrd.cpio -append "\$cmdline"
 EOF
     chmod 755 "$bundle/boot.sh"
 }

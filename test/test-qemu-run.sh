@@ -134,8 +134,8 @@ trap 'rm -f -- "$qemu_log"' EXIT
 for arch in "${ARCHS[@]}"; do
     image=$(kernel_image_name "$arch")
     if [[ -n "$BUNDLE_DIR" ]]; then
-        kernel="$BUNDLE_DIR/$image"
-        initrd="$BUNDLE_DIR/initrd.cpio"
+        kernel="$BUNDLE_DIR/boot/$image"
+        initrd="$BUNDLE_DIR/boot/initrd.cpio"
     else
         kernel="$IMAGES_DIR/$arch-$image"
         initrd="$IMAGES_DIR/initrd-$arch.cpio"

@@ -56,12 +56,16 @@ export TMPDIR="$check"
 for suffix in "" -min; do
     bundle="$check/linux$suffix-$ARCH"
     tar -xzf "linux-image$suffix-$ARCH.tar.gz" -C "$check"
-    [[ -s "$bundle/config" && -s "$bundle/VERSIONS.txt" ]] || error "$bundle 缺少内核配置或版本信息"
-    [[ ! -e "$bundle/build" && ! -e "$bundle/lib" ]] || error "启动包混入了开发文件或模块"
-    if [[ "$suffix" == -min ]] && grep -qx 'CONFIG_MODULES=y' "$bundle/config"; then
+    for file in boot/config boot/vmlinux boot/System.map manifests/image.txt; do
+        [[ -s "$bundle/$file" ]] || error "$bundle 缺少 $file"
+    done
+    for dir in build lib boot/build boot/lib; do
+        [[ ! -e "$bundle/$dir" ]] || error "启动包混入了 $dir"
+    done
+    if [[ "$suffix" == -min ]] && grep -qx 'CONFIG_MODULES=y' "$bundle/boot/config"; then
         error "最小内核不应启用模块"
     fi
-    for program in boot.sh busybox coremark; do
+    for program in boot.sh bin/busybox bin/coremark; do
         [[ -x "$bundle/$program" ]] || error "$bundle/$program 缺少可执行权限"
     done
     "$SCRIPT_DIR/test-qemu-run.sh" --arch "$ARCH" --qemu-dir "$QEMU_DIR" \
@@ -73,7 +77,8 @@ tar -xzf "linux-headers-$ARCH.tar.gz" -C "$check"
 bundle="$check/linux-$ARCH"
 headers="$bundle/build"
 release=$(<"$headers/include/config/kernel.release")
-cmp "$bundle/config" "$headers/.config"
+cmp "$bundle/boot/config" "$headers/.config"
+cmp "$bundle/manifests/"{image,headers}.txt
 [[ -s "$headers/Module.symvers" ]] || error "缺少 Module.symvers"
 mkdir "$check/example"
 echo 'obj-m := example.o' > "$check/example/Kbuild"
@@ -98,11 +103,10 @@ modules="$bundle/lib/modules/$release"
 while IFS=: read -r module _; do
     [[ "$module" == *.ko && -s "$modules/$module" ]] || error "模块缺失或仍被压缩: $module"
 done < "$modules/modules.dep"
-cmp "$bundle/VERSIONS.txt" "$headers/VERSIONS.txt"
-cmp "$bundle/VERSIONS.txt" "$modules/VERSIONS.txt"
+cmp "$bundle/manifests/"{image,modules}.txt
 
 # 仅向测试副本追加模块。/init 在命令失败时也会关机，需核对客户机退出码。
-(cd "$check/example" && echo example.ko | cpio -o -H newc) >> "$bundle/initrd.cpio"
+(cd "$check/example" && echo example.ko | cpio -o -H newc) >> "$bundle/boot/initrd.cpio"
 PATH="$QEMU_DIR:$PATH" timeout 120 "$bundle/boot.sh" \
     'insmod /example.ko && grep ^example /proc/modules && rmmod example' \
     < /dev/null 2>&1 | tee "$check/module.log"

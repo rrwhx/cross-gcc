@@ -457,9 +457,12 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 
 项目包含三个 GitHub Actions 工作流。
 
-- **`build.yml`** 构建 GCC 交叉编译工具链 `cross-<arch>-linux-<libc>.tar.xz`，经 `test-toolchain.sh` 冒烟测试后发布到 `latest-toolchain`。
-- **`build-programs.yml`** 构建并发布目标程序和库到 `latest-programs`。
+- **`build.yml`** 构建 GCC 交叉编译工具链 `cross-<target>.tar.xz`，经 `test-toolchain.sh` 冒烟测试后发布到 `latest-toolchain`。
+- **`build-programs.yml`** 将目标程序和库发布到 `latest-programs`。`programs-<target>.tar.gz` 解压到同名目录，保留 `usr/bin/`、`usr/lib/`、`usr/include/` 和 `manifests/`。例如 RISC-V 的目标三元组是 `riscv64-linux-gnu`。
 - **`build-kernel-boot-bundles.yml`** 在 Ubuntu 26.04 上用 `latest-toolchain` 构建并测试内核发布包。每个架构的两种内核共用 Linux 源码、BusyBox、CoreMark 和 initramfs。
+
+各工作流按标签串行更新滚动 Release，保留固定下载地址。发布时覆盖同名附件，提供 `VERSIONS.txt` 和 `SHA256SUMS.txt`。
+远端附件全部通过 SHA256 校验后，CI 将对应的 `latest-*` 标签移到构建提交，再清理本工作流已停发的包，保留其他手动上传的附件。
 
 #### Linux 内核发布包
 
@@ -467,14 +470,15 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 
 | 文件 | 解压位置 | 内容 |
 |---|---|---|
-| `linux-image-<arch>.tar.gz` | `linux-<arch>/` | 标准内核、`boot.sh`、`config`、`System.map`、`initrd.cpio`、`busybox` 和 `coremark` |
+| `linux-image-<arch>.tar.gz` | `linux-<arch>/` | 顶层 `boot.sh`、`boot/` 下的标准内核和 initramfs、`bin/` 下的目标架构程序 |
 | `linux-headers-<arch>.tar.gz` | `linux-<arch>/build/` | Kbuild、内核头文件、生成文件、`.config`、`Module.symvers` 和宿主机工具 |
 | `linux-modules-<arch>.tar.gz` | `linux-<arch>/lib/modules/<kernel.release>/` | 内核配置中选为 `=m` 的模块和依赖索引 |
 | `linux-image-min-<arch>.tar.gz` | `linux-min-<arch>/` | 最小内核及与标准版相同的启动脚本和用户空间 |
 
-- 组合使用标准版的三个包时，请核对各包 `VERSIONS.txt` 中的构建标识、内核发行版本和配置 SHA256。Release 附四个架构的版本汇总和 `SHA256SUMS.txt`。
+- 每个包只写自己的清单。组合使用时，核对 `manifests/image.txt`、`manifests/headers.txt` 和 `manifests/modules.txt` 的构建标识、内核发行版本和配置 SHA256。最小版只有 `manifests/image.txt`。
 - CI 通过 `INSTALL_MOD_STRIP=1` 执行 `--strip-debug`，保留加载所需的符号和重定位信息。本地可在构建命令前加同一环境变量。
-- 两种镜像均保留 `vmlinux`。x86_64 启动 `bzImage`，aarch64 和 riscv64 启动 `Image`，loongarch64 直接启动 `vmlinux`。
+- 两种镜像的 `boot/` 都包含 `vmlinux`、`config`、`System.map` 和 `initrd.cpio`。x86_64 另带 `bzImage`，aarch64 和 riscv64 另带 `Image`，loongarch64 直接启动 `vmlinux`。
+- `bin/busybox` 和 `bin/coremark` 供目标架构使用，客户机中的 CoreMark 仍位于 `/root/coremark`。
 - 可从 `/proc/config.gz` 查看配置。最小内核通过 `/dev/loop-control` 按需创建 loop 设备。
 
 | 类别 | 两种内核均内建 | 标准内核额外内建 |
@@ -520,7 +524,7 @@ make -C "$PWD/linux-riscv64/build" ARCH=riscv \
     tar -xzf linux-image-riscv64.tar.gz -C "$test_dir"
     tar -xzf linux-modules-riscv64.tar.gz -C "$test_dir"
     cd "$test_dir/linux-riscv64"
-    find lib | cpio -o -H newc >> initrd.cpio
+    find lib | cpio -o -H newc >> boot/initrd.cpio
     ./boot.sh
 )
 ```
