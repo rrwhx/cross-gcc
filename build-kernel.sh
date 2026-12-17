@@ -57,6 +57,8 @@ usage() {
                     x86_64/aarch64/riscv64/loongarch64 的默认配置还内建 VirtIO、NVMe、
                     USB 存储、光驱、E1000/E1000E、虚拟网络、nftables、BPF、设备映射器、
                     VFAT、exFAT、ISO9660、Btrfs、XFS、F2FS、NFS、CIFS 等，并提供 /proc/config.gz
+                    标准配置还内建 KVM、VFIO PCI、IOMMUFD、vhost-net、vhost-vsock 和 NUMA
+                    透明大页默认 madvise，关闭 Xen 和 DWARF 调试信息
                     x86_64 时无论哪种配置都会强制启用 CONFIG_PVH (vmlinux 可直接被 QEMU 加载)
   --output          输出目录 (默认: <work-dir>/kernel-<arch>)
   --image-only      只构建启动镜像及 vmlinux、config、System.map，跳过模块构建和安装
@@ -243,9 +245,62 @@ else
                 BTRFS_FS BTRFS_FS_POSIX_ACL XFS_FS XFS_POSIX_ACL
                 F2FS_FS F2FS_FS_XATTR F2FS_FS_POSIX_ACL
                 NFS_FS NFS_V3 NFS_V4 CIFS
+
+                # KVM 宿主机和常用的 VirtIO 后端
+                VIRTUALIZATION KVM VHOST_MENU VHOST_NET VHOST_VSOCK MACVLAN MACVTAP
+
+                # 内存管理及标准包的调试信息策略
+                NUMA NUMA_BALANCING TRANSPARENT_HUGEPAGE TRANSPARENT_HUGEPAGE_MADVISE
+                KSM DEBUG_INFO_NONE
+
+                # 进程及块设备 I/O 统计和限速
+                TASKSTATS TASK_XACCT TASK_IO_ACCOUNTING TASK_DELAY_ACCT BLK_DEV_THROTTLING
+
+                # 策略路由、网桥、连接跟踪和 UDP 诊断
+                IP_ADVANCED_ROUTER IP_MULTIPLE_TABLES IPV6_MULTIPLE_TABLES
+                BRIDGE_VLAN_FILTERING NF_CT_NETLINK NF_CONNTRACK_EVENTS NF_CONNTRACK_MARK
+                NFT_FIB_IPV4 NFT_FIB_IPV6 NFT_FIB_INET INET_UDP_DIAG
+
+                # PCI 直通和设备分配
+                PCI_IOV PCIEAER IOMMU_SUPPORT IOMMUFD VFIO VFIO_PCI VFIO_DEVICE_CDEV
             )
+            # x86_64 和 arm64 另有传统的 VFIO Type1 后端。
+            standard_disabled=(
+                XEN KVM_XEN VFIO_NOIOMMU
+                TRANSPARENT_HUGEPAGE_ALWAYS TRANSPARENT_HUGEPAGE_NEVER
+                DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT DEBUG_INFO_DWARF4 DEBUG_INFO_DWARF5
+            )
+            case "$ARCH" in
+                x86_64)
+                    standard_builtin+=(
+                        KVM_INTEL KVM_AMD INTEL_IOMMU INTEL_IOMMU_DEFAULT_ON AMD_IOMMU IRQ_REMAP
+                        VIRTIO_IOMMU VFIO_GROUP VFIO_CONTAINER
+                    )
+                    ;;
+                aarch64)
+                    standard_builtin+=(ARM_SMMU ARM_SMMU_V3 VIRTIO_IOMMU VFIO_GROUP VFIO_CONTAINER)
+                    ;;
+                riscv64|loongarch64)
+                    standard_disabled+=(VFIO_GROUP VFIO_CONTAINER)
+                    if [[ "$ARCH" == riscv64 ]]; then
+                        standard_builtin+=(RISCV_IOMMU)
+                    fi
+                    ;;
+            esac
+
+            # 先清除 defconfig 里的互斥选项，再统一运行 olddefconfig。
+            disable_args=()
+            for option in "${standard_disabled[@]}"; do
+                disable_args+=(-d "$option")
+            done
+            "$SRC_DIR/scripts/config" --file "$BUILD_DIR/.config" "${disable_args[@]}"
             configure_kernel_builtins "$SRC_DIR" "$BUILD_DIR" "$KERNEL_ARCH" "$CROSS_COMPILE" "$LOG_DIR" \
                 "${standard_builtin[@]}"
+            for option in "${standard_disabled[@]}"; do
+                if grep -Eq "^CONFIG_$option=[ym]$" "$BUILD_DIR/.config"; then
+                    error "标准内核不应启用 CONFIG_$option"
+                fi
+            done
             ;;
     esac
 fi

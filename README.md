@@ -541,8 +541,16 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 | VirtIO | PCI、MMIO、块设备、SCSI、网卡、串口、9P、RNG、Balloon、VirtioFS、vsock、GPU，源码支持时还包括 RTC 及其 RTC class 和 PTP 接口 | — |
 | 存储 | NVMe、loop | USB 大容量存储、UAS、光驱、设备映射器（多路径、加密、快照、精简配置、校验、缓存、RAID） |
 | 文件系统 | ext4（含 POSIX ACL）、VFAT、UTF-8 文件名（NLS）、OverlayFS、SquashFS（ZLIB、XZ、Zstd） | exFAT、ISO9660（Joliet、zisofs）、Btrfs、XFS、F2FS、磁盘和 tmpfs 配额、NFSv3/v4 和 CIFS 客户端 |
-| 网络 | packet socket、TUN/TAP | E1000/E1000E、veth、网桥、802.1Q VLAN、VXLAN、TCP 套接字诊断、FQ-CoDel、网桥过滤、连接跟踪、NAT、nftables 和部分 Xtables 扩展 |
-| 系统 | Zstd 压缩的 initramfs、System V IPC、POSIX 消息队列、`binfmt_misc` | PCIe 热插拔、PCI pvpanic、configfs、securityfs、用户命名空间、内存 cgroup、CFS 带宽控制、PSI、BPF JIT、cgroup BPF、fanotify |
+| 网络 | packet socket、TUN/TAP | E1000/E1000E、veth、网桥、802.1Q VLAN、VXLAN、TCP/UDP 套接字诊断、策略路由、网桥 VLAN 过滤、FQ-CoDel、网桥过滤、连接跟踪、NAT、nftables 和部分 Xtables 扩展 |
+| 系统 | Zstd 压缩的 initramfs、System V IPC、POSIX 消息队列、`binfmt_misc` | PCIe 热插拔、PCI pvpanic、configfs、securityfs、用户命名空间、内存 cgroup、CFS 带宽控制、PSI、BPF JIT、cgroup BPF、fanotify、进程 I/O 统计、块设备限速 |
+
+四架构的标准内核额外内建 KVM、vhost-net、vhost-vsock、MACVLAN 和 MACVTAP。x86_64 同时内建 Intel 和 AMD 的 KVM 驱动。作为宿主机创建虚拟机需要平台提供硬件虚拟化能力。标准内核关闭 Xen，保留 x86_64 的 PVH 引导支持。
+
+标准内核内建 VFIO PCI、IOMMUFD、SR-IOV 和 PCIe AER。四架构均启用 VFIO 设备字符接口。x86_64 和 aarch64 同时保留传统的 VFIO 组及 Type1 接口，并支持 VirtIO IOMMU。x86_64 内建 Intel 和 AMD IOMMU 驱动，检测到 Intel DMAR 单元时默认启用 DMA 重映射。aarch64 内建 Arm SMMU 和 SMMUv3 驱动，riscv64 内建 RISC-V IOMMU 驱动。
+
+PCI 直通需要平台、IOMMU 驱动及中断隔离支持。riscv64 和 loongarch64 只配置现代 VFIO 接口，不能据此确认具体平台可用。标准内核关闭 VFIO 的无 IOMMU 模式。
+
+标准内核启用 NUMA、自动 NUMA 平衡和 KSM，匿名内存透明大页的默认策略为 `madvise`。标准包不生成 DWARF 调试信息。自定义配置和最小内核不应用这些标准包设置。
 
 #### 启动和模块开发
 
