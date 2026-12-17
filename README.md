@@ -539,9 +539,10 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 | 类别 | 两种内核均内建 | 标准内核额外内建 |
 |---|---|---|
 | VirtIO | PCI、MMIO、块设备、SCSI、网卡、串口、9P、RNG、Balloon、VirtioFS、vsock、GPU，源码支持时还包括 RTC 及其 RTC class 和 PTP 接口 | — |
-| 存储与文件系统 | NVMe、loop、ext4（含 POSIX ACL）、VFAT、UTF-8 文件名（NLS）、OverlayFS、SquashFS（ZLIB、XZ、Zstd） | USB 大容量存储、UAS、exFAT、光驱、ISO9660（Joliet、zisofs） |
-| 网络 | packet socket、TUN/TAP | E1000/E1000E、veth、网桥、802.1Q VLAN、TCP 套接字诊断 |
-| 系统 | Zstd 压缩的 initramfs、System V IPC、POSIX 消息队列、`binfmt_misc` | PCIe 热插拔、PCI pvpanic |
+| 存储 | NVMe、loop | USB 大容量存储、UAS、光驱、设备映射器（多路径、加密、快照、精简配置、校验、缓存、RAID） |
+| 文件系统 | ext4（含 POSIX ACL）、VFAT、UTF-8 文件名（NLS）、OverlayFS、SquashFS（ZLIB、XZ、Zstd） | exFAT、ISO9660（Joliet、zisofs）、Btrfs、XFS、F2FS、磁盘和 tmpfs 配额、NFSv3/v4 和 CIFS 客户端 |
+| 网络 | packet socket、TUN/TAP | E1000/E1000E、veth、网桥、802.1Q VLAN、VXLAN、TCP 套接字诊断、FQ-CoDel、网桥过滤、连接跟踪、NAT、nftables 和部分 Xtables 扩展 |
+| 系统 | Zstd 压缩的 initramfs、System V IPC、POSIX 消息队列、`binfmt_misc` | PCIe 热插拔、PCI pvpanic、configfs、securityfs、用户命名空间、内存 cgroup、CFS 带宽控制、PSI、BPF JIT、cgroup BPF、fanotify |
 
 #### 启动和模块开发
 

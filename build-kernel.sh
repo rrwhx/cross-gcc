@@ -55,8 +55,8 @@ usage() {
   --defconfig       使用指定的内核 config 文件 (复制为 .config 后 make olddefconfig)
                     默认使用 defconfig + kvm_guest.config
                     x86_64/aarch64/riscv64/loongarch64 的默认配置还内建 VirtIO、NVMe、
-                    USB 存储、光驱、E1000/E1000E、虚拟网络、VFAT、exFAT、ISO9660 等，
-                    并提供 /proc/config.gz
+                    USB 存储、光驱、E1000/E1000E、虚拟网络、nftables、BPF、设备映射器、
+                    VFAT、exFAT、ISO9660、Btrfs、XFS、F2FS、NFS、CIFS 等，并提供 /proc/config.gz
                     x86_64 时无论哪种配置都会强制启用 CONFIG_PVH (vmlinux 可直接被 QEMU 加载)
   --output          输出目录 (默认: <work-dir>/kernel-<arch>)
   --image-only      只构建启动镜像及 vmlinux、config、System.map，跳过模块构建和安装
@@ -219,6 +219,30 @@ else
                 VETH BRIDGE VLAN_8021Q INET_DIAG INET_TCP_DIAG
                 PVPANIC PVPANIC_PCI
                 PCIEPORTBUS HOTPLUG_PCI HOTPLUG_PCI_PCIE
+
+                # 命名空间、资源控制与文件访问监控
+                CONFIGFS_FS SECURITYFS USER_NS MEMCG PSI CFS_BANDWIDTH
+                BPF_SYSCALL BPF_JIT CGROUP_BPF
+                FANOTIFY FANOTIFY_ACCESS_PERMISSIONS
+
+                # 连接跟踪、NAT 与虚拟网络
+                NETFILTER_ADVANCED NF_CONNTRACK NF_NAT
+                NF_TABLES NF_TABLES_INET NFT_CT NFT_NAT NFT_MASQ
+                NFT_REDIR NFT_REJECT NFT_LOG NFT_LIMIT
+                NETFILTER_XTABLES NFT_COMPAT
+                NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_MATCH_CONNTRACK
+                NETFILTER_XT_MATCH_COMMENT NETFILTER_XT_MATCH_MULTIPORT
+                NETFILTER_XT_TARGET_MASQUERADE
+                BRIDGE_NETFILTER NET_SCH_FQ_CODEL VXLAN
+
+                # 设备映射器、磁盘配额与文件系统
+                MD BLK_DEV_DM DM_MULTIPATH
+                DM_CRYPT CRYPTO_AES CRYPTO_XTS CRYPTO_SHA256
+                DM_SNAPSHOT DM_THIN_PROVISIONING DM_VERITY DM_CACHE DM_RAID
+                QUOTA TMPFS_QUOTA
+                BTRFS_FS BTRFS_FS_POSIX_ACL XFS_FS XFS_POSIX_ACL
+                F2FS_FS F2FS_FS_XATTR F2FS_FS_POSIX_ACL
+                NFS_FS NFS_V3 NFS_V4 CIFS
             )
             configure_kernel_builtins "$SRC_DIR" "$BUILD_DIR" "$KERNEL_ARCH" "$CROSS_COMPILE" "$LOG_DIR" \
                 "${standard_builtin[@]}"
