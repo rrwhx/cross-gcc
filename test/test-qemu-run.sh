@@ -24,7 +24,7 @@ STRICT=false
 # ---------------------------------------------------------------------------
 # 按架构构造 QEMU 命令
 # ---------------------------------------------------------------------------
-ALL_ARCHS=(aarch64 loongarch64 riscv64 x86_64)
+ALL_ARCHS=(aarch64 loongarch64 riscv64 i686 x86_64)
 
 build_qemu_cmd() {
     local arch="$1" kernel="$2" initrd="$3" machine=virt cpu console_args
@@ -32,10 +32,11 @@ build_qemu_cmd() {
         aarch64)     cpu=neoverse-n2; console_args="console=ttyAMA0" ;;
         loongarch64) cpu=la464; console_args="console=ttyS0" ;;
         riscv64)     cpu=rva23s64; console_args="earlycon=sbi console=ttyS0" ;;
+        i686)        machine=q35; cpu=qemu32; console_args="earlyprintk=ttyS0,115200 console=ttyS0" ;;
         x86_64)      machine=q35; cpu=qemu64; console_args="earlyprintk=ttyS0,115200 console=ttyS0" ;;
         *) error "不支持的架构: $arch" ;;
     esac
-    cmd=("$QEMU_DIR/qemu-system-$arch"
+    cmd=("$QEMU_DIR/qemu-system-$(qemu_arch_name "$arch")"
         -nographic -m 1G -no-reboot -nic none
         -M "$machine" -cpu "$cpu"
         -kernel "$kernel" -initrd "$initrd"

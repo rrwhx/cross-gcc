@@ -15,7 +15,7 @@ usage() {
 
 在发布包所在目录运行，测试两种镜像、内核模块和外部模块开发环境。
 
-  --arch ARCH            目标架构 (riscv64|aarch64|x86_64|loongarch64)
+  --arch ARCH            目标架构 (riscv64|aarch64|i686|x86_64|loongarch64)
   --cross-compile PREFIX 交叉编译前缀，例如 riscv64-linux-gnu-
   --qemu-dir DIR         QEMU 系统模拟器目录 (默认: $QEMU_DIR)
   -j, --jobs N           编译线程数 (默认: $JOBS)
@@ -36,7 +36,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$ARCH" in
-    riscv64|aarch64|x86_64|loongarch64) ;;
+    riscv64|aarch64|i686|x86_64|loongarch64) ;;
     *) error "请用 --arch 指定支持的架构: $ARCH" ;;
 esac
 require_positive_integer "编译线程数" "$JOBS"

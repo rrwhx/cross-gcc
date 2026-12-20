@@ -488,6 +488,7 @@ kernel_image_name() {
 write_qemu_boot_script() {
     local arch="$1" bundle="$2" machine=virt cpu kernel console=ttyS0
     case "$arch" in
+        i686)        machine=q35; cpu=qemu32 ;;
         x86_64)      machine=q35; cpu=Haswell ;;
         aarch64)     cpu=neoverse-n2; console=ttyAMA0 ;;
         riscv64)     cpu=rva23s64 ;;
@@ -507,7 +508,7 @@ cmdline="console=$console"
 if (( \$# )); then
     cmdline+=" -- \$*"
 fi
-exec qemu-system-$arch -M $machine -cpu $cpu -m 1G -nographic -no-reboot -nic none \\
+exec qemu-system-$(qemu_arch_name "$arch") -M $machine -cpu $cpu -m 1G -nographic -no-reboot -nic none \\
     -kernel boot/$kernel -initrd boot/initrd.cpio -append "\$cmdline"
 EOF
     chmod 755 "$bundle/boot.sh"

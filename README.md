@@ -493,7 +493,7 @@ Flang 的部分源文件编译时占用数 GB 内存；16 GB 内存的机器建�
 
 # 从源码构建 QEMU（当系统未提供所需版本/架构时）
 # 默认不安装系统依赖；首次构建可加 --deps 自动装依赖（需 sudo）
-./build-qemu.sh --arch aarch64,loongarch64,riscv64,x86_64 --deps
+./build-qemu.sh --arch aarch64,loongarch64,riscv64,i686,x86_64 --deps
 ```
 
 工具链测试的 `--strict` 只要求执行所选模式的测试项。使用 `--run-mode none` 或 `static` 时，主动省略的运行项不算缺失。
@@ -544,7 +544,7 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 
 - 每个包只写自己的清单。组合使用时，核对 `manifests/image.txt`、`manifests/headers.txt` 和 `manifests/modules.txt` 的构建标识、内核发行版本和配置 SHA256。最小版只有 `manifests/image.txt`。
 - CI 通过 `INSTALL_MOD_STRIP=1` 执行 `--strip-debug`，保留加载所需的符号和重定位信息。本地可在构建命令前加同一环境变量。
-- 两种镜像的 `boot/` 都包含 `vmlinux`、`config`、`System.map` 和 `initrd.cpio`。x86_64 另带 `bzImage`，aarch64 和 riscv64 另带 `Image`，loongarch64 直接启动 `vmlinux`。
+- 两种镜像的 `boot/` 都包含 `vmlinux`、`config`、`System.map` 和 `initrd.cpio`。i686 和 x86_64 另带 `bzImage`，aarch64 和 riscv64 另带 `Image`，loongarch64 直接启动 `vmlinux`。
 - `bin/busybox` 和 `bin/coremark` 供目标架构使用，客户机中的 CoreMark 仍位于 `/root/coremark`。
 - 可从 `/proc/config.gz` 查看配置。最小内核通过 `/dev/loop-control` 按需创建 loop 设备。
 
@@ -567,7 +567,7 @@ PCI 直通需要平台、IOMMU 驱动及中断隔离支持。riscv64 和 loongar
 #### 启动和模块开发
 
 将 `qemu-system-<arch>` 放入 `PATH`。运行 `boot.sh` 可进入交互 shell，传入命令则执行后关机。
-x86_64 的 `boot.sh` 默认使用 `Haswell`，`test-qemu-run.sh` 使用 `qemu64`。
+i686 使用 `qemu-system-i386` 和 `qemu32`。x86_64 的 `boot.sh` 默认使用 `Haswell`，`test-qemu-run.sh` 使用 `qemu64`。
 
 ```bash
 tar -xzf linux-riscv64-image.tar.gz
