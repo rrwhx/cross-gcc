@@ -509,7 +509,7 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 
 - **`build.yml`** 构建 GCC 交叉编译工具链 `cross-<target>.tar.xz`，经 `test-toolchain.sh` 冒烟测试后发布到 `latest-toolchain`。32 位 x86 使用 `cross-i686-linux-gnu.tar.xz`，静态测试程序由 `qemu-i386` 运行。
 - **`build-programs.yml`** 将目标程序和库发布到 `latest-programs`。`programs-<target>.tar.gz` 解压到同名目录，保留 `usr/bin/`、`usr/lib/`、`usr/include/` 和 `manifests/`。例如 RISC-V 的目标三元组是 `riscv64-linux-gnu`。
-- **`build-kernel-boot-bundles.yml`** 在 Ubuntu 26.04 上用 `latest-toolchain` 构建并测试内核发布包。每个架构的两种内核共用 Linux 源码、BusyBox、CoreMark 和 initramfs。
+- **`build-kernel-boot-bundles.yml`** 在 Ubuntu 26.04 上用 `latest-toolchain` 构建并测试内核发布包。仅当 i686 工具链附件返回 HTTP 404 时，使用 Ubuntu 的 i686 交叉工具链。实际来源和版本写入 `VERSIONS.txt`。每个架构的两种内核共用 Linux 源码、BusyBox、CoreMark 和 initramfs。
 
 各工作流按标签串行更新滚动 Release，保留固定下载地址。发布时覆盖同名附件，提供 `VERSIONS.txt` 和 `SHA256SUMS.txt`。
 远端附件全部通过 SHA256 校验后，CI 将对应的 `latest-*` 标签移到构建提交，再清理本工作流已停发的包，保留其他手动上传的附件。
@@ -533,7 +533,7 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 
 #### Linux 内核发布包
 
-`latest-images` 的标准内核分为三个包，可按需解压到同一目录。`latest-mini-kernels` 的最小内核关闭模块支持，只发布启动包。
+内核发布覆盖 riscv64、aarch64、i686、x86_64 和 loongarch64。`latest-images` 的标准内核分为三个包，可按需解压到同一目录。`latest-mini-kernels` 的最小内核关闭模块支持，只发布启动包。
 
 | 文件 | 解压位置 | 内容 |
 |---|---|---|

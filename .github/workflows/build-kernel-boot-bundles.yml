@@ -53,6 +53,8 @@ jobs:
             qemu_pkg: qemu-system-riscv
           - arch: aarch64
             qemu_pkg: qemu-system-arm
+          - arch: i686
+            qemu_pkg: qemu-system-x86
           - arch: x86_64
             qemu_pkg: qemu-system-x86
           - arch: loongarch64
@@ -72,9 +74,10 @@ jobs:
             build-essential flex bison bc cpio bzip2 xz-utils lz4 zstd \
             libssl-dev libelf-dev kmod curl git file ${{ matrix.qemu_pkg }}
           # 使用 apt 安装的 QEMU，避免 PATH 中的其他版本优先。
-          "/usr/bin/qemu-system-$ARCH" --version
+          source ./lib.sh
+          "/usr/bin/qemu-system-$(qemu_arch_name "$ARCH")" --version
 
-      - name: Download release toolchain
+      - name: Prepare cross toolchain
         run: |
           source ./lib.sh
           init_network
@@ -82,12 +85,24 @@ jobs:
           target="$ARCH-linux-gnu"
           archive="cross-$target.tar.xz"
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/latest-toolchain/$archive"
-          curl -fsSL --connect-timeout 10 --speed-limit 10240 --speed-time 30 --retry 3 -o "$archive.part" "$url"
-          mv "$archive.part" "$archive"
-          extract_source_archive "$archive" "cross-$target"
-          prefix="$PWD/cross-$target/bin/$target-"
+          if status=$(curl -fsSL --connect-timeout 10 --speed-limit 10240 --speed-time 30 --retry 3 \
+              -w '%{http_code}' -o "$archive.part" "$url"); then
+            mv "$archive.part" "$archive"
+            extract_source_archive "$archive" "cross-$target"
+            prefix="$PWD/cross-$target/bin/$target-"
+            toolchain=latest-toolchain
+          elif [[ "$ARCH" == i686 && "$status" == 404 ]]; then
+            # 首次发布时，工具链工作流可能尚未上传 i686 附件。
+            warn "尚无 $archive，使用 Ubuntu 的 i686 交叉工具链"
+            sudo apt-get install -y --no-install-recommends gcc-i686-linux-gnu libc6-dev-i386-cross
+            prefix="/usr/bin/$target-"
+            toolchain=Ubuntu
+          else
+            error "下载 $archive 失败 (HTTP $status)"
+          fi
           "${prefix}gcc" --version
           echo "CROSS_PREFIX=$prefix" >> "$GITHUB_ENV"
+          echo "TOOLCHAIN_SOURCE=$toolchain" >> "$GITHUB_ENV"
 
       - name: Build shared BusyBox initramfs and CoreMark
         run: |
@@ -99,7 +114,7 @@ jobs:
       - name: Record build versions
         run: |
           source ./lib.sh
-          # 使用实际下载的交叉工具链和目标 glibc 头文件，避免记录宿主机的版本。
+          # 使用本次选用的交叉工具链和目标 glibc 头文件，避免记录宿主机的版本。
           gcc_ver=$("${CROSS_PREFIX}gcc" -dumpfullversion)
           ld_ver=$("${CROSS_PREFIX}ld" -v)
           glibc_ver=$("${CROSS_PREFIX}gcc" -dM -E -include features.h - </dev/null |
@@ -115,6 +130,7 @@ jobs:
             echo "Linux kernel   : $LINUX_VER"
             echo "BusyBox        : $BUSYBOX_VER"
             echo "CoreMark       : $coremark_commit"
+            echo "Toolchain      : $TOOLCHAIN_SOURCE"
             echo "GCC            : $gcc_ver"
             echo "binutils       : ${ld_ver##* }"
             echo "glibc          : $glibc_ver"
@@ -242,7 +258,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           # 精确匹配组件，避免标准镜像同时匹配到 image-min。
-          pattern: 'linux-{riscv64,aarch64,x86_64,loongarch64}-${{ matrix.packages }}.tar.gz'
+          pattern: 'linux-{riscv64,aarch64,i686,x86_64,loongarch64}-${{ matrix.packages }}.tar.gz'
           path: release/
           merge-multiple: true
 
@@ -252,7 +268,7 @@ jobs:
         run: |
           cd release
           # 任一架构缺包或混用了不同批次的包都不能发布。
-          for arch in riscv64 aarch64 x86_64 loongarch64; do
+          for arch in riscv64 aarch64 i686 x86_64 loongarch64; do
             bundle="linux$SUFFIX-$arch"
             versions=$(tar -xOzf "linux-$arch-image$SUFFIX.tar.gz" "$bundle/manifests/image.txt")
             [[ -n "$versions" ]] || { echo "::error::$bundle 缺少版本信息" >&2; exit 1; }
@@ -275,7 +291,7 @@ jobs:
           body: |
             ## ${{ matrix.title }}
 
-            使用本仓库 `latest-toolchain` 的 glibc 工具链构建，启动包经 Ubuntu 26.04 系统 QEMU 启动与关机验证。
+            使用 glibc 交叉工具链构建，来源和版本见 `VERSIONS.txt`。启动包经 Ubuntu 26.04 系统 QEMU 启动与关机验证。
 
             ### 构建版本
             | 组件 | 版本 |
@@ -301,4 +317,4 @@ jobs:
             ```
 
             ### 支持架构
-            riscv64, aarch64, x86_64, loongarch64
+            riscv64, aarch64, i686, x86_64, loongarch64
