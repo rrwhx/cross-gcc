@@ -34,6 +34,8 @@ jobs:
             target: riscv64-linux-gnu
           - arch: aarch64
             target: aarch64-linux-gnu
+          - arch: i686
+            target: i686-linux-gnu
           - arch: x86_64
             target: x86_64-linux-gnu
 
@@ -164,14 +166,14 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
-          pattern: 'programs-{riscv64,aarch64,x86_64}-linux-gnu.tar.gz'
+          pattern: 'programs-{riscv64,aarch64,i686,x86_64}-linux-gnu.tar.gz'
           path: release/
           merge-multiple: true
 
       - name: Prepare release files
         run: |
           cd release
-          for target in {riscv64,aarch64,x86_64}-linux-gnu; do
+          for target in {riscv64,aarch64,i686,x86_64}-linux-gnu; do
             tar -tzf "programs-$target.tar.gz" "programs-$target/manifests/$target.json"
           done
           {
@@ -225,4 +227,4 @@ jobs:
             完整执行命令、产物 sha256 与耗时, 可用于复现构建。
 
             ### 支持架构
-            riscv64, aarch64, x86_64
+            riscv64, aarch64, i686, x86_64
