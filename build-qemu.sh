@@ -44,7 +44,7 @@ usage() {
   --build-dir DIR   out-of-tree 构建目录 (默认: <src-dir>/build)
   --install-dir DIR 安装前缀 (默认: ./qemu-install)
   -a,--arch LIST     架构列表 (逗号分隔), 每个展开为 <arch>-softmmu
-                     Linux 主机另加 <arch>-linux-user
+                     Linux 主机另加 <arch>-linux-user，32 位 x86 统一映射到 i386
                      (例如: aarch64,loongarch64,riscv64,x86_64)
   -t,--targets LIST  直接指定 QEMU target-list (优先级高于 --arch)
   -j,--jobs N        并行编译线程数 (默认: $JOBS)
@@ -102,29 +102,21 @@ require_positive_integer "构建线程数" "$JOBS"
 # ---------------------------------------------------------------------------
 # 计算 target-list：系统模拟，以及 Linux 主机可用的 Linux 用户态模拟
 # ---------------------------------------------------------------------------
-qemu_targets_for_arch() {
-    local a="$1" q
-    case "$a" in
-        i686) q="i386" ;;
-        *)    q="$a" ;;
-    esac
-    printf '%s-softmmu' "$q"
-    if [[ "$HOST_OS" == Linux ]]; then
-        printf ',%s-linux-user' "$q"
-    fi
-}
-
 if [[ -z "$TARGETS" ]]; then
-    if [[ -n "$ARCH_LIST" ]]; then
-        IFS=',' read -ra _arches <<< "$ARCH_LIST"
-        parts=()
-        for a in "${_arches[@]}"; do
-            parts+=("$(qemu_targets_for_arch "$a")")
-        done
-        TARGETS=$(IFS=,; echo "${parts[*]}")
-    else
-        TARGETS="$(qemu_targets_for_arch riscv64)"
-    fi
+    IFS=',' read -ra arches <<< "${ARCH_LIST:-riscv64}"
+    declare -A seen=()
+    parts=()
+    for arch in "${arches[@]}"; do
+        q=$(qemu_arch_name "$arch")
+        [[ -n "$q" ]] || error "--arch 列表不能包含空项"
+        [[ -z "${seen[$q]:-}" ]] || continue
+        seen[$q]=1
+        parts+=("$q-softmmu")
+        if [[ "$HOST_OS" == Linux ]]; then
+            parts+=("$q-linux-user")
+        fi
+    done
+    TARGETS=$(IFS=,; echo "${parts[*]}")
 fi
 
 if [[ "$HOST_OS" != Linux && ",$TARGETS," == *-linux-user,* ]]; then

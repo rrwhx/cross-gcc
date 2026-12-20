@@ -128,11 +128,7 @@ info "测试目录: $TESTDIR"
 # ---------------------------------------------------------------------------
 # qemu-user 定位
 # ---------------------------------------------------------------------------
-ARCH="${TARGET%%-*}"
-case "$ARCH" in
-    i686) QEMU_ARCH="i386" ;;
-    *)    QEMU_ARCH="$ARCH" ;;
-esac
+QEMU_ARCH=$(qemu_arch_name "${TARGET%%-*}")
 
 QEMU=""
 if [[ "$RUN_MODE" != none ]]; then

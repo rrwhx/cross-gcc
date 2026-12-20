@@ -67,6 +67,9 @@ class MacOSCompatibility(unittest.TestCase):
             ("Linux", [], "riscv64-softmmu,riscv64-linux-user"),
             ("Darwin", ["--arch", "i686,aarch64"], "i386-softmmu,aarch64-softmmu"),
             ("Linux", ["--arch", "i686"], "i386-softmmu,i386-linux-user"),
+            ("Linux", ["--arch", "i386,i486,i586,i686,x86_64"],
+             "i386-softmmu,i386-linux-user,x86_64-softmmu,x86_64-linux-user"),
+            ("Darwin", ["--arch", "i586,i486"], "i386-softmmu"),
             ("Linux", ["--static"], "riscv64-softmmu,riscv64-linux-user"),
             ("Darwin", ["--arch", "i686", "--targets", "aarch64-softmmu"], "aarch64-softmmu"),
         ]

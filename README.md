@@ -8,6 +8,11 @@
 - **C 库**：**glibc** · **musl** · **newlib**（bare-metal ELF）
 - **LLVM/Clang**：支持自动下载或 git 最新版
 
+32 位 x86 工具链使用 `--arch i686`，目标为 `i686-linux-gnu`、`i686-linux-musl` 或
+`i686-unknown-elf`。GCC 区分 `i386`、`i486`、`i586` 和 `i686` 的指令集基线，
+仓库不会把较老的 CPU 目标自动改成 `i686`。QEMU 构建和工具链测试将这四种名称
+映射到同一套 `qemu-system-i386` 和 `qemu-i386`，编译器前缀和 sysroot 仍使用原目标三元组。
+
 ---
 
 ### 文件说明

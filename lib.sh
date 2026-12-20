@@ -445,7 +445,15 @@ configure_kernel_builtins() {
     done
 }
 
-# 内核和外部模块必须使用相同的 Kbuild 架构名。
+# QEMU 用 i386 表示整个 32 位 x86 系列，保留工具链原有的目标三元组。
+qemu_arch_name() {
+    case "$1" in
+        i[3456]86) echo i386 ;;
+        *)         echo "$1" ;;
+    esac
+}
+
+# 内核、UAPI 头文件和外部模块共用 Kbuild 架构名。
 kernel_arch_name() {
     case "$1" in
         riscv64|riscv32)         echo riscv ;;

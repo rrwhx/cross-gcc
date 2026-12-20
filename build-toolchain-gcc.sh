@@ -152,16 +152,9 @@ info "Glibc 版本: $GLIBC_VER"
 info "Musl 版本: $MUSL_VER"
 info "Linux 内核版本: $LINUX_VER"
 
-# 根据架构和 libc 设置 TARGET 三元组
-case "$ARCH" in
-    arm)         CROSS_KERNEL_NAME="arm"       ;;
-    aarch64)     CROSS_KERNEL_NAME="arm64"     ;;
-    loongarch*)  CROSS_KERNEL_NAME="loongarch" ;;
-    riscv*)      CROSS_KERNEL_NAME="riscv"     ;;
-    i686|x86_64) CROSS_KERNEL_NAME="x86"       ;;
-    mips*)       CROSS_KERNEL_NAME="mips"      ;;
-esac
+CROSS_KERNEL_NAME=$(kernel_arch_name "$ARCH")
 
+# 根据架构和 libc 设置 TARGET 三元组
 if [[ "$LIBC" == "glibc" ]]; then
     TARGET="${ARCH}-linux-gnu"
 else
