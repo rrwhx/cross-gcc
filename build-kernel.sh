@@ -41,7 +41,7 @@ usage() {
 
 交叉编译 Linux 内核
 
-  --arch            目标架构 (例如: riscv64, aarch64, x86_64)
+  --arch            目标架构 (例如: riscv64, aarch64, i686, x86_64)
   --toolchain-dir   工具链根目录，与 --target 同时使用 (含 bin/<target>-gcc)
   --target          工具链目标三元组 (例如: riscv64-linux-gnu)
   --cross-compile   交叉编译前缀，与 --toolchain-dir/--target 二选一
@@ -54,12 +54,13 @@ usage() {
   --src-dir         已有 Linux 源码树根目录 (含顶层 Makefile，跳过下载/解压)
   --defconfig       使用指定的内核 config 文件 (复制为 .config 后 make olddefconfig)
                     默认使用 defconfig + kvm_guest.config
-                    x86_64/aarch64/riscv64/loongarch64 的默认配置还内建 VirtIO、NVMe、
+                    i686 使用 i386_defconfig，x86_64 使用 x86_64_defconfig
+                    i686/x86_64/aarch64/riscv64/loongarch64 的默认配置还内建 VirtIO、NVMe、
                     USB 存储、光驱、E1000/E1000E、虚拟网络、nftables、BPF、设备映射器、
                     VFAT、exFAT、ISO9660、Btrfs、XFS、F2FS、NFS、CIFS 等，并提供 /proc/config.gz
-                    标准配置还内建 KVM、VFIO PCI、IOMMUFD、vhost-net、vhost-vsock 和 NUMA
+                    标准配置还内建 KVM、VFIO PCI、IOMMUFD、vhost-net 和 vhost-vsock，64 位另启用 NUMA
                     透明大页默认 madvise，关闭 Xen 和 DWARF 调试信息
-                    x86_64 时无论哪种配置都会强制启用 CONFIG_PVH (vmlinux 可直接被 QEMU 加载)
+                    i686 和 x86_64 无论哪种配置都会强制启用 CONFIG_PVH
   --output          输出目录 (默认: <work-dir>/kernel-<arch>)
   --image-only      只构建启动镜像及 vmlinux、config、System.map，跳过模块构建和安装
   --with-headers    构建启动镜像和未压缩的 .ko 模块，另在输出目录的 build/ 下生成外部模块开发环境
@@ -124,6 +125,7 @@ fi
 # 工具链设置
 # ---------------------------------------------------------------------------
 KERNEL_ARCH=$(kernel_arch_name "$ARCH")
+defconfig_target=$(kernel_defconfig_target "$ARCH")
 if [[ "$CROSS_COMPILE" == */* ]]; then
     CROSS_COMPILE=$(realpath "$CROSS_COMPILE")
     TOOLCHAIN_BIN="$(dirname "$CROSS_COMPILE")"
@@ -149,7 +151,7 @@ canonicalize_dirs DOWNLOAD_DIR BUILD_DIR LOG_DIR OUTPUT_DIR
 info "ARCH=$ARCH (KERNEL_ARCH=$KERNEL_ARCH)"
 info "CROSS_COMPILE=$CROSS_COMPILE"
 info "Linux 版本: $LINUX_VER"
-info "内核配置: ${DEFCONFIG:-defconfig + kvm_guest.config}"
+info "内核配置: ${DEFCONFIG:-$defconfig_target + kvm_guest.config}"
 info "构建目录: $BUILD_DIR"
 info "日志目录: $LOG_DIR"
 info "输出目录: $OUTPUT_DIR"
@@ -206,14 +208,14 @@ if [[ -n "$DEFCONFIG" ]]; then
     cp "$DEFCONFIG" "$BUILD_DIR/.config"
     build_step "kernel_olddefconfig" "$LOG_DIR" "${make_cmd[@]}" olddefconfig
 else
-    info "生成 defconfig (ARCH=$KERNEL_ARCH CROSS_COMPILE=$CROSS_COMPILE)"
-    build_step "kernel_defconfig" "$LOG_DIR" "${make_cmd[@]}" defconfig
+    info "生成 $defconfig_target (ARCH=$KERNEL_ARCH CROSS_COMPILE=$CROSS_COMPILE)"
+    build_step "kernel_defconfig" "$LOG_DIR" "${make_cmd[@]}" "$defconfig_target"
 
     info "合并 kvm_guest.config 片段"
     build_step "kernel_kvm_guest_config" "$LOG_DIR" "${make_cmd[@]}" kvm_guest.config
 
     case "$ARCH" in
-        x86_64|aarch64|riscv64|loongarch64)
+        i686|x86_64|aarch64|riscv64|loongarch64)
             standard_builtin=(
                 BLK_DEV_SR ISO9660_FS JOLIET ZISOFS
                 USB_SUPPORT USB USB_STORAGE USB_UAS EXFAT_FS
@@ -250,7 +252,7 @@ else
                 VIRTUALIZATION KVM VHOST_MENU VHOST_NET VHOST_VSOCK MACVLAN MACVTAP
 
                 # 内存管理及标准包的调试信息策略
-                NUMA NUMA_BALANCING TRANSPARENT_HUGEPAGE TRANSPARENT_HUGEPAGE_MADVISE
+                TRANSPARENT_HUGEPAGE TRANSPARENT_HUGEPAGE_MADVISE
                 KSM DEBUG_INFO_NONE
 
                 # 进程及块设备 I/O 统计和限速
@@ -264,18 +266,26 @@ else
                 # PCI 直通和设备分配
                 PCI_IOV PCIEAER IOMMU_SUPPORT IOMMUFD VFIO VFIO_PCI VFIO_DEVICE_CDEV
             )
-            # x86_64 和 arm64 另有传统的 VFIO Type1 后端。
+            if [[ "$ARCH" == i686 ]]; then
+                standard_builtin+=(M686)
+            else
+                standard_builtin+=(NUMA NUMA_BALANCING)
+            fi
+            # x86 和 arm64 另有传统的 VFIO Type1 后端。
             standard_disabled=(
                 XEN KVM_XEN VFIO_NOIOMMU
                 TRANSPARENT_HUGEPAGE_ALWAYS TRANSPARENT_HUGEPAGE_NEVER
                 DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT DEBUG_INFO_DWARF4 DEBUG_INFO_DWARF5
             )
             case "$ARCH" in
-                x86_64)
+                i686|x86_64)
                     standard_builtin+=(
-                        KVM_INTEL KVM_AMD INTEL_IOMMU INTEL_IOMMU_DEFAULT_ON AMD_IOMMU IRQ_REMAP
+                        KVM_INTEL KVM_AMD INTEL_IOMMU INTEL_IOMMU_DEFAULT_ON
                         VIRTIO_IOMMU VFIO_GROUP VFIO_CONTAINER
                     )
+                    if [[ "$ARCH" == x86_64 ]]; then
+                        standard_builtin+=(AMD_IOMMU IRQ_REMAP)
+                    fi
                     ;;
                 aarch64)
                     standard_builtin+=(ARM_SMMU ARM_SMMU_V3 VIRTIO_IOMMU VFIO_GROUP VFIO_CONTAINER)
@@ -312,6 +322,10 @@ if [[ "$KERNEL_ARCH" == "x86" ]]; then
     "$SRC_DIR/scripts/config" --file "$BUILD_DIR/.config" \
         -e HYPERVISOR_GUEST -e PVH
     build_step "kernel_olddefconfig_pvh" "$LOG_DIR" "${make_cmd[@]}" olddefconfig
+    case "$ARCH" in
+        i686)   grep -qx 'CONFIG_X86_32=y' "$BUILD_DIR/.config" || error "i686 需要 32 位内核配置" ;;
+        x86_64) grep -qx 'CONFIG_X86_64=y' "$BUILD_DIR/.config" || error "x86_64 需要 64 位内核配置" ;;
+    esac
     grep -q '^CONFIG_PVH=y' "$BUILD_DIR/.config" \
         || error "CONFIG_PVH 启用失败, 请检查 .config 依赖 (HYPERVISOR_GUEST)"
     ok "CONFIG_PVH=y 已启用"

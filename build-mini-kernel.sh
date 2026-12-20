@@ -26,7 +26,7 @@ usage() {
 生成内建 VirtIO 驱动的最小内核配置并构建
 
   --src-dir DIR        已有 Linux 源码树根目录，含顶层 Makefile (必填，或设置 SRC_DIR)
-  --arch ARCH          目标架构 (riscv64|aarch64|x86_64|loongarch64)
+  --arch ARCH          目标架构 (riscv64|aarch64|i686|x86_64|loongarch64)
   --toolchain-dir DIR  工具链根目录，含 bin/<target>-gcc (或设置 TOOLCHAIN_DIR)
   --target TRIPLE      工具链目标三元组，与 --toolchain-dir 同时使用 (或设置 TARGET)
   --cross-compile P    显式交叉编译前缀 (或设置 CROSS_COMPILE)，与 --toolchain-dir/--target 二选一
@@ -70,10 +70,7 @@ require_positive_integer "构建并发数" "$JOBS"
 SRC_DIR="$(cd "$SRC_DIR" && pwd -P)"
 
 case "$ARCH" in
-    riscv64)     KERNEL_ARCH=riscv ;;
-    aarch64)     KERNEL_ARCH=arm64 ;;
-    x86_64)      KERNEL_ARCH=x86 ;;
-    loongarch64) KERNEL_ARCH=loongarch ;;
+    riscv64|aarch64|i686|x86_64|loongarch64) KERNEL_ARCH=$(kernel_arch_name "$ARCH") ;;
     *) echo "不支持的架构: $ARCH"; exit 1 ;;
 esac
 
@@ -104,7 +101,7 @@ echo "SRC_DIR=$SRC_DIR"
 echo "CROSS_COMPILE=$CROSS_COMPILE"
 echo "BUILD_DIR=$BUILD_DIR"
 
-"${make_cmd[@]}" defconfig >/dev/null || exit 1
+"${make_cmd[@]}" "$(kernel_defconfig_target "$ARCH")" >/dev/null || exit 1
 
 config_cmd=("$SRC_DIR/scripts/config" --file "$BUILD_DIR/.config")
 
@@ -190,7 +187,7 @@ aarch64)
         "${config_cmd[@]}" -d "$opt" >/dev/null
     done
     ;;
-x86_64)
+i686|x86_64)
     # 控制台: 8250 ttyS0; 关机: ACPI S5 (保留 ACPI+PCI)
     # bzImage 必须压缩, 选解压指令数最少的 LZ4 (gzip 解压约多花 1.2亿条指令)
     "${config_cmd[@]}" -d KERNEL_GZIP -e KERNEL_LZ4 \

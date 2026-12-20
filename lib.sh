@@ -465,6 +465,15 @@ kernel_arch_name() {
     esac
 }
 
+# ARCH=x86 的 defconfig 会根据宿主机位宽选择配置，交叉编译时显式指定目标。
+kernel_defconfig_target() {
+    case "$1" in
+        i686)   echo i386_defconfig ;;
+        x86_64) echo x86_64_defconfig ;;
+        *)      echo defconfig ;;
+    esac
+}
+
 # 构建目标与 QEMU 加载的镜像名保持一致。
 kernel_image_name() {
     case "$1" in

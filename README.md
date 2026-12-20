@@ -148,6 +148,10 @@ LLVM 批量入口每次只接受一个版本，可同时构建多个架构。构
 ./build-kernel.sh --arch riscv64 \
     --toolchain-dir ./cross-riscv64-linux-gnu --target riscv64-linux-gnu
 
+# 32 位 x86 标准内核、模块和外部模块开发环境
+./build-kernel.sh --arch i686 --with-headers \
+    --toolchain-dir ./cross-i686-linux-gnu --target i686-linux-gnu
+
 # Linux 内核使用 git 源码
 ./build-kernel.sh --arch riscv64 --linux-ver git:v6.12 \
     --cross-compile ./cross-riscv64-linux-gnu/bin/riscv64-linux-gnu-
@@ -237,6 +241,9 @@ QEMU 使用 `--src-dir`、`--build-dir`、`--install-dir`；flex/bison 安装脚
 
 例如 GCC 使用 `--src-dir ./sources`，LLVM 使用 `--src-dir ./sources/llvm-project`。
 源码路径由各脚本自行处理，相对路径以启动目录为基准。
+
+两个 x86 目标均使用 `ARCH=x86`。默认配置由目标决定，`i686` 从 `i386_defconfig` 开始，
+`x86_64` 从 `x86_64_defconfig` 开始。自定义 `--defconfig` 的位宽也须与目标一致。
 
 内核、BusyBox 和最小内核入口均可使用 `--toolchain-dir DIR --target TRIPLE`，也可使用 `--cross-compile PREFIX`。
 `--toolchain-dir` 指含 `bin/<target>-gcc` 的单套工具链根目录，`--target` 与 `--arch` 必须匹配。
@@ -549,13 +556,13 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 | 网络 | packet socket、TUN/TAP | E1000/E1000E、veth、网桥、802.1Q VLAN、VXLAN、TCP/UDP 套接字诊断、策略路由、网桥 VLAN 过滤、FQ-CoDel、网桥过滤、连接跟踪、NAT、nftables 和部分 Xtables 扩展 |
 | 系统 | Zstd 压缩的 initramfs、System V IPC、POSIX 消息队列、`binfmt_misc` | PCIe 热插拔、PCI pvpanic、configfs、securityfs、用户命名空间、内存 cgroup、CFS 带宽控制、PSI、BPF JIT、cgroup BPF、fanotify、进程 I/O 统计、块设备限速 |
 
-四架构的标准内核额外内建 KVM、vhost-net、vhost-vsock、MACVLAN 和 MACVTAP。x86_64 同时内建 Intel 和 AMD 的 KVM 驱动。作为宿主机创建虚拟机需要平台提供硬件虚拟化能力。标准内核关闭 Xen，保留 x86_64 的 PVH 引导支持。
+标准内核额外内建 KVM、vhost-net、vhost-vsock、MACVLAN 和 MACVTAP。i686 和 x86_64 同时内建 Intel 和 AMD 的 KVM 驱动。作为宿主机创建虚拟机需要平台提供硬件虚拟化能力。标准内核关闭 Xen，保留 x86 的 PVH 引导支持。
 
-标准内核内建 VFIO PCI、IOMMUFD、SR-IOV 和 PCIe AER。四架构均启用 VFIO 设备字符接口。x86_64 和 aarch64 同时保留传统的 VFIO 组及 Type1 接口，并支持 VirtIO IOMMU。x86_64 内建 Intel 和 AMD IOMMU 驱动，检测到 Intel DMAR 单元时默认启用 DMA 重映射。aarch64 内建 Arm SMMU 和 SMMUv3 驱动，riscv64 内建 RISC-V IOMMU 驱动。
+标准内核内建 VFIO PCI、IOMMUFD、SR-IOV、PCIe AER 和 VFIO 设备字符接口。i686、x86_64 和 aarch64 同时保留传统的 VFIO 组及 Type1 接口，并支持 VirtIO IOMMU。两个 x86 目标内建 Intel IOMMU，检测到 Intel DMAR 单元时默认启用 DMA 重映射。x86_64 另启用 AMD IOMMU 和中断重映射。aarch64 内建 Arm SMMU 和 SMMUv3 驱动，riscv64 内建 RISC-V IOMMU 驱动。
 
 PCI 直通需要平台、IOMMU 驱动及中断隔离支持。riscv64 和 loongarch64 只配置现代 VFIO 接口，不能据此确认具体平台可用。标准内核关闭 VFIO 的无 IOMMU 模式。
 
-标准内核启用 NUMA、自动 NUMA 平衡和 KSM，匿名内存透明大页的默认策略为 `madvise`。标准包不生成 DWARF 调试信息。自定义配置和最小内核不应用这些标准包设置。
+标准内核启用 KSM，匿名内存透明大页的默认策略为 `madvise`。64 位标准内核另启用 NUMA 和自动 NUMA 平衡。标准包不生成 DWARF 调试信息。自定义配置和最小内核不应用这些标准包设置。
 
 #### 启动和模块开发
 
@@ -582,7 +589,7 @@ make -C "$PWD/linux-riscv64/build" ARCH=riscv \
     M="$PWD/my-module" modules
 ```
 
-`ARCH` 使用内核架构名，riscv64、aarch64、loongarch64、x86_64 分别对应 `riscv`、`arm64`、`loongarch`、`x86`。
+`ARCH` 使用内核架构名。riscv64、aarch64、loongarch64 分别对应 `riscv`、`arm64`、`loongarch`，i686 和 x86_64 均对应 `x86`。
 
 要在客户机使用内核自带模块，可将 modules 包中的 `lib/modules/` 加入 initramfs，启动后运行 `depmod -a` 再用 `modprobe` 加载。
 
