@@ -121,6 +121,8 @@ jobs:
             libc: glibc
           - arch: aarch64
             libc: glibc
+          - arch: i686
+            libc: glibc
           - arch: x86_64
             libc: glibc
           - arch: riscv32
@@ -325,7 +327,7 @@ jobs:
       - name: Prepare release files
         run: |
           mkdir release
-          for target in {riscv64,riscv32,loongarch64,aarch64,x86_64}-linux-gnu riscv64-linux-musl riscv64-unknown-elf; do
+          for target in {riscv64,riscv32,loongarch64,aarch64,i686,x86_64}-linux-gnu riscv64-linux-musl riscv64-unknown-elf; do
             mv "artifacts/cross-$target.tar.xz" release/
           done
           {
@@ -364,6 +366,7 @@ jobs:
             | riscv32 | glibc |
             | loongarch64 | glibc |
             | aarch64 | glibc |
+            | i686 | glibc |
             | x86_64 | glibc |
 
             各工具链的构建版本见 `VERSIONS.txt`，下载后可用 `SHA256SUMS.txt` 校验。
