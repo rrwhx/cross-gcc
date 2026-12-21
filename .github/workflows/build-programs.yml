@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [riscv64-linux-gnu, aarch64-linux-gnu, i686-linux-gnu, x86_64-linux-gnu]
+        target: [riscv64-linux-gnu, aarch64-linux-gnu, i686-linux-gnu, x86_64-linux-gnu, loongarch64-linux-gnu]
     env:
       TARGET: ${{ matrix.target }}
       PACKAGE: programs-${{ matrix.target }}
@@ -99,7 +99,7 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
-          pattern: 'programs-{riscv64,aarch64,i686,x86_64}-linux-gnu.tar.gz'
+          pattern: 'programs-{riscv64,aarch64,i686,x86_64,loongarch64}-linux-gnu.tar.gz'
           path: release/
           merge-multiple: true
 
@@ -110,7 +110,7 @@ jobs:
             echo "Repository  : $GITHUB_SHA"
             echo "Built (UTC) : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "Linkage     : static (交叉编译产物全静态链接)"
-            for target in {riscv64,aarch64,i686,x86_64}-linux-gnu; do
+            for target in {riscv64,aarch64,i686,x86_64,loongarch64}-linux-gnu; do
               package="programs-$target"
               tar -tzf "$package.tar.gz" "$package/manifests/$target.json" >/dev/null
               echo
@@ -163,4 +163,4 @@ jobs:
             完整执行命令、产物 sha256 与耗时, 可用于复现构建。
 
             ### 支持架构
-            riscv64, aarch64, i686, x86_64
+            riscv64, aarch64, i686, x86_64, loongarch64
