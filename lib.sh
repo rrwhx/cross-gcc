@@ -647,6 +647,29 @@ verify_static_binaries() {
     return 0
 }
 
+# 随交叉工具链安装，用 CMake 文件自身的位置定位编译器和 sysroot。
+write_cmake_toolchain() {
+    local prefix="$1" target="$2" system="$3"
+    cat > "$prefix/toolchain.cmake" <<EOF
+set(CMAKE_SYSTEM_NAME $system)
+set(CMAKE_SYSTEM_PROCESSOR ${target%%-*})
+set(CMAKE_SYSROOT "\${CMAKE_CURRENT_LIST_DIR}/$target")
+set(CMAKE_C_COMPILER "\${CMAKE_CURRENT_LIST_DIR}/bin/$target-gcc")
+set(CMAKE_CXX_COMPILER "\${CMAKE_CURRENT_LIST_DIR}/bin/$target-g++")
+set(CMAKE_ASM_COMPILER "\${CMAKE_C_COMPILER}")
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+EOF
+    if [[ "$system" == Generic ]]; then
+        # 裸机工程通常需要自行提供启动代码和链接脚本。
+        echo 'set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)' >> "$prefix/toolchain.cmake"
+    else
+        echo "set(CMAKE_Fortran_COMPILER \"\${CMAKE_CURRENT_LIST_DIR}/bin/$target-gfortran\")" >> "$prefix/toolchain.cmake"
+    fi
+}
+
 # 打包工具链
 archive_toolchain() {
     local prefix_dir="$1"

@@ -255,6 +255,19 @@ jobs:
             --target ${{ steps.triple.outputs.target }} \
             --run-mode "${{ matrix.arch == 'loongarch64' && 'none' || 'static' }}" --languages "$languages" --strict
 
+      - name: Check CMake toolchain
+        env:
+          TRIPLE: ${{ steps.triple.outputs.target }}
+        run: |
+          src="test-toolchain-$TRIPLE"
+          cat > "$src/CMakeLists.txt" <<'EOF'
+          cmake_minimum_required(VERSION 3.16)
+          project(smoke LANGUAGES C CXX)
+          add_library(smoke STATIC hello.c hello.cpp)
+          EOF
+          cmake -S "$src" -B "$src/build" -DCMAKE_TOOLCHAIN_FILE="$PWD/cross-$TRIPLE/toolchain.cmake"
+          cmake --build "$src/build"
+
       - name: Package toolchain
         run: |
           tar -cJf cross-${{ steps.triple.outputs.target }}.tar.xz cross-${{ steps.triple.outputs.target }}
@@ -370,5 +383,6 @@ jobs:
             | x86_64 | glibc |
 
             各工具链的构建版本见 `VERSIONS.txt`，下载后可用 `SHA256SUMS.txt` 校验。
+            解压后可向 CMake 传入 `-DCMAKE_TOOLCHAIN_FILE=/path/to/cross-<target>/toolchain.cmake`。
           make_latest: 'true'
 

@@ -555,6 +555,8 @@ build_step "build" "${LOG_DIR_GCC_FINAL}" \
 build_step "install" "${LOG_DIR_GCC_FINAL}" \
     make install-strip-host install-target
 
+write_cmake_toolchain "$INSTALL_DIR" "$TARGET" Linux
+
 # 完成输出
 ok "=== 构建完成 ==="
 echo -e "交叉编译器路径: ${GREEN}${INSTALL_DIR}/bin${NC}"

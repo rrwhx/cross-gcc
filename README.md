@@ -352,6 +352,7 @@ Git 源码以 detached HEAD 保存，并记录实际提交。缓存用于减少�
 
 ```
 cross-aarch64-linux-gnu/
+├── toolchain.cmake         # CMake 交叉编译配置
 ├── bin/                    # 交叉编译工具（gcc, g++, ld, as, ...）
 ├── lib/                    # 编译器运行时库
 ├── libexec/                # 编译器内部工具
@@ -365,6 +366,19 @@ cross-aarch64-linux-gnu/
 export PATH="$(pwd)/cross-aarch64-linux-gnu/bin:$PATH"
 aarch64-linux-gnu-gcc -o hello hello.c
 ```
+
+Linux 和裸机 GCC 交叉工具链均附带 `toolchain.cmake`。配置相对于文件自身定位编译器和 sysroot，
+可将整套工具链搬到其他目录。切换工具链时请使用新的 CMake 构建目录。
+
+```bash
+cmake -S . -B build-riscv64 \
+    -DCMAKE_TOOLCHAIN_FILE="$PWD/cross-riscv64-linux-gnu/toolchain.cmake"
+cmake --build build-riscv64
+```
+
+Linux 工具链提供 C、C++、汇编和 Fortran 编译器。裸机工具链使用 `Generic`，
+配置阶段用静态库探测编译器，最终程序的启动代码和链接脚本由工程指定。
+使用 GCC 16.2 的 Fortran 编译器时，请将工具链解压到不含空格的路径，避免找不到预包含文件。
 
 ---
 
