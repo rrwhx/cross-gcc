@@ -14,6 +14,7 @@ on:
       - 'mirrors.sh'
       - 'test/test-kernel-packages.sh'
       - 'test/test-qemu-run.sh'
+      - '.github/scripts/prepare-toolchain.sh'
       - '.github/actions/rolling-release/**'
       - '.github/workflows/build-kernel-boot-bundles.yml'
   pull_request:
@@ -78,31 +79,7 @@ jobs:
           "/usr/bin/qemu-system-$(qemu_arch_name "$ARCH")" --version
 
       - name: Prepare cross toolchain
-        run: |
-          source ./lib.sh
-          init_network
-          echo "CN=$CN" >> "$GITHUB_ENV"
-          target="$ARCH-linux-gnu"
-          archive="cross-$target.tar.xz"
-          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/latest-toolchain/$archive"
-          if status=$(curl -fsSL --connect-timeout 10 --speed-limit 10240 --speed-time 30 --retry 3 \
-              -w '%{http_code}' -o "$archive.part" "$url"); then
-            mv "$archive.part" "$archive"
-            extract_source_archive "$archive" "cross-$target"
-            prefix="$PWD/cross-$target/bin/$target-"
-            toolchain=latest-toolchain
-          elif [[ "$ARCH" == i686 && "$status" == 404 ]]; then
-            # 首次发布时，工具链工作流可能尚未上传 i686 附件。
-            warn "尚无 $archive，使用 Ubuntu 的 i686 交叉工具链"
-            sudo apt-get install -y --no-install-recommends gcc-i686-linux-gnu libc6-dev-i386-cross
-            prefix="/usr/bin/$target-"
-            toolchain=Ubuntu
-          else
-            error "下载 $archive 失败 (HTTP $status)"
-          fi
-          "${prefix}gcc" --version
-          echo "CROSS_PREFIX=$prefix" >> "$GITHUB_ENV"
-          echo "TOOLCHAIN_SOURCE=$toolchain" >> "$GITHUB_ENV"
+        run: bash .github/scripts/prepare-toolchain.sh "$ARCH-linux-gnu" --allow-ubuntu-i686
 
       - name: Build shared BusyBox initramfs and CoreMark
         run: |
@@ -114,13 +91,6 @@ jobs:
       - name: Record build versions
         run: |
           source ./lib.sh
-          # 使用本次选用的交叉工具链和目标 glibc 头文件，避免记录宿主机的版本。
-          gcc_ver=$("${CROSS_PREFIX}gcc" -dumpfullversion)
-          ld_ver=$("${CROSS_PREFIX}ld" -v)
-          glibc_ver=$("${CROSS_PREFIX}gcc" -dM -E -include features.h - </dev/null |
-            awk '$2 == "__GLIBC__" { major = $3 }
-                 $2 == "__GLIBC_MINOR__" { minor = $3 }
-                 END { if (major == "" || minor == "") exit 1; print major "." minor }')
           coremark_commit=$(git -C "src-busybox-$ARCH/coremark" rev-parse HEAD)
           {
             echo "Repository     : $GITHUB_SHA"
@@ -130,10 +100,7 @@ jobs:
             echo "Linux kernel   : $LINUX_VER"
             echo "BusyBox        : $BUSYBOX_VER"
             echo "CoreMark       : $coremark_commit"
-            echo "Toolchain      : $TOOLCHAIN_SOURCE"
-            echo "GCC            : $gcc_ver"
-            echo "binutils       : ${ld_ver##* }"
-            echo "glibc          : $glibc_ver"
+            cat toolchain.txt
             echo "Built (UTC)    : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           } > VERSIONS.txt
 

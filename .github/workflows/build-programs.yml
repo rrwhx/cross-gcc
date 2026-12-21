@@ -9,111 +9,44 @@ on:
       - 'lib.sh'
       - 'download.sh'
       - 'mirrors.sh'
+      - '.github/scripts/prepare-toolchain.sh'
       - '.github/actions/rolling-release/**'
       - '.github/workflows/build-programs.yml'
   pull_request:
     branches: [main, master]
   workflow_dispatch:
-    inputs:
-      packages:
-        description: '要构建的包 (逗号分隔, 留空则用矩阵默认值)'
-        required: false
-        default: ''
 
 jobs:
   build-programs:
     runs-on: ubuntu-22.04
-    env:
-      PACKAGE: programs-${{ matrix.target }}
-
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: riscv64
-            target: riscv64-linux-gnu
-          - arch: aarch64
-            target: aarch64-linux-gnu
-          - arch: i686
-            target: i686-linux-gnu
-          - arch: x86_64
-            target: x86_64-linux-gnu
+        target: [riscv64-linux-gnu, aarch64-linux-gnu, i686-linux-gnu, x86_64-linux-gnu]
+    env:
+      TARGET: ${{ matrix.target }}
+      PACKAGE: programs-${{ matrix.target }}
 
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v5
+      - uses: actions/checkout@v5
 
       - name: Install dependencies
         run: |
           sudo apt-get update
-          ./install-prerequisites.sh
-          sudo apt-get install -y --no-install-recommends cmake
-          source ./lib.sh
-          init_network
-          echo "CN=$CN" >> "$GITHUB_ENV"
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake python3 git curl file gzip bzip2 xz-utils
 
-      - name: Cache toolchain
-        id: cache-toolchain
-        uses: actions/cache@v6
-        with:
-          path: cross-${{ matrix.target }}
-          key: toolchain-${{ matrix.arch }}-${{ hashFiles('build-toolchain-gcc.sh', 'lib.sh', 'download.sh', 'mirrors.sh', 'prepare-gcc.sh', 'versions.env') }}
+      - name: Prepare cross toolchain
+        run: bash .github/scripts/prepare-toolchain.sh "$TARGET"
 
-      - name: Build toolchain (if not cached)
-        if: steps.cache-toolchain.outputs.cache-hit != 'true'
-        run: |
-          ./build-toolchain-gcc.sh --arch ${{ matrix.arch }} --libc glibc --clean
-
-      - name: List available packages
-        run: ./build-packages.py --list
-
-      # 默认发布集由 build-packages.py 维护，手动运行时可指定其他包。
       - name: Build packages (static)
-        env:
-          PKGS: ${{ github.event.inputs.packages }}
         run: |
-          selection=(--release)
-          if [[ -n "$PKGS" ]]; then
-            selection=(--only "$PKGS")
-          fi
-          ./build-packages.py "${selection[@]}" --static --strip \
-            --target ${{ matrix.target }} \
-            --toolchain-dir ./cross-${{ matrix.target }} \
-            --install-dir ./staging-${{ matrix.target }} \
-            --manifest manifests/${{ matrix.target }}.json
-
-      - name: Collect artifacts
-        run: |
-          DIST="dist/$PACKAGE"
-          mkdir -p "$DIST"
-          # 已安装的内容: 原样保留安装后的目录层次。
-          # 库必须保持 usr/lib + usr/include + pkgconfig 的相对布局才能用;
-          # 可执行程序也因此天然位于 usr/bin/ 且保持原名 (无前缀)
-          if [ -d "staging-${{ matrix.target }}" ]; then
-            cp -a "staging-${{ matrix.target }}/." "$DIST/"
-          fi
-          # 未安装的构建 (--no-install): 直接拷贝目标程序到 bin/, 保留原名
-          python3 - <<'PY'
-          import json, os, pathlib, shutil
-          dist = pathlib.Path("dist") / os.environ["PACKAGE"]
-          for m in pathlib.Path("manifests").glob("*.json"):
-              for pkg in json.loads(m.read_text())["packages"]:
-                  if not pkg["success"] or pkg["inputs"].get("installed", True):
-                      continue
-                  for o in pkg["outputs"]:
-                      src = pathlib.Path(o["path"])
-                      if not src.is_file():
-                          continue
-                      sub = "lib" if src.suffix in (".a", ".so") or ".so." in src.name else "bin"
-                      dest_dir = dist / sub
-                      dest_dir.mkdir(parents=True, exist_ok=True)
-                      shutil.copy2(src, dest_dir / src.name)
-                      print(f"{dest_dir / src.name}  ({o['size']} bytes)")
-          PY
-          mkdir -p "$DIST/manifests"
-          cp "manifests/${{ matrix.target }}.json" "$DIST/manifests/"
-          echo "=== 发布树 ==="
-          find "$DIST" -type f | sort
+          dist="dist/$PACKAGE"
+          ./build-packages.py --release --static --strip \
+            --target "$TARGET" --toolchain-dir "./cross-$TARGET" \
+            --install-dir "$dist" --manifest "$dist/manifests/$TARGET.json"
+          cp toolchain.txt "$dist/manifests/"
+          find "$dist" -type f | sort
 
       - name: Verify static linking
         run: |
@@ -173,13 +106,17 @@ jobs:
       - name: Prepare release files
         run: |
           cd release
-          for target in {riscv64,aarch64,i686,x86_64}-linux-gnu; do
-            tar -tzf "programs-$target.tar.gz" "programs-$target/manifests/$target.json"
-          done
           {
             echo "Repository  : $GITHUB_SHA"
             echo "Built (UTC) : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "Linkage     : static (交叉编译产物全静态链接)"
+            for target in {riscv64,aarch64,i686,x86_64}-linux-gnu; do
+              package="programs-$target"
+              tar -tzf "$package.tar.gz" "$package/manifests/$target.json" >/dev/null
+              echo
+              echo "[$target]"
+              tar -xOzf "$package.tar.gz" "$package/manifests/toolchain.txt"
+            done
           } > VERSIONS.txt
 
       - name: Publish programs
@@ -197,14 +134,14 @@ jobs:
             - 命令行程序及静态库：`lz4`、`zstd`、`sqlite3`
             - 静态库及头文件：`zlib`、`zlib-ng`、`snappy`
 
-            手动运行可通过 `packages` 指定构建列表，实际内容见包内清单。
+            手动运行与自动构建均发布完整默认集。各架构使用的 `latest-toolchain` 版本见 `VERSIONS.txt`。
 
             ### 产物说明
             | 文件 | 说明 |
             |------|------|
             | `programs-<target>.tar.gz` | 目标三元组对应的安装树和构建清单 |
             | `SHA256SUMS.txt` | 所有文件的 SHA256 校验和 |
-            | `VERSIONS.txt` | 构建时间与链接方式 |
+            | `VERSIONS.txt` | 构建时间、链接方式及各架构的工具链版本 |
 
             ### 包内布局 (保留安装后的目录层次)
             ```
@@ -212,8 +149,7 @@ jobs:
             ├── usr/bin/          可执行程序和辅助脚本
             ├── usr/lib/          静态库 (.a) 与 pkgconfig
             ├── usr/include/      头文件
-            ├── bin/              仅 --no-install 构建的程序会落在这里
-            └── manifests/*.json  构建清单
+            └── manifests/        构建清单和 toolchain.txt
             ```
 
             库保留完整层次, 可直接当 sysroot 追加使用:
