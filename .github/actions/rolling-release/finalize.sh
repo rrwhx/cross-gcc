@@ -3,6 +3,7 @@
 set -euo pipefail
 
 case "$TAG" in
+    latest-qemu)         managed='^qemu-user-linux-[a-z0-9_]+\.tar\.xz$' ;;
     latest-toolchain)    managed='^cross-[a-z0-9_]+-(linux-(gnu|musl)|unknown-elf)\.tar\.xz$' ;;
     latest-programs)     managed='^(programs-[a-z0-9_]+-linux-(gnu|musl)|[a-z0-9_]+-programs)\.tar\.gz$' ;;
     # 旧命名仅用于清理已发布的附件。

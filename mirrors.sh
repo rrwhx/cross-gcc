@@ -28,9 +28,9 @@ get_mirrors() {
         newlib-index)
             cn=("$nju/sourceware/newlib/")
             global=("https://sourceware.org/pub/newlib/") ;;
-        qemu-index)
-            cn=("$macports/qemu/")
-            global=("https://download.qemu.org/") ;;
+        qemu|qemu-index)
+            cn=("$macports/qemu/$file")
+            global=("https://download.qemu.org/$file") ;;
         newlib)
             cn=("$nju/sourceware/newlib/$file" "$tuna/$gentoo")
             global=("https://sourceware.org/pub/newlib/$file" "https://mirrors.kernel.org/sourceware/newlib/$file") ;;

@@ -1,0 +1,105 @@
+name: Build Static QEMU User
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'build-qemu.sh'
+      - 'versions.env'
+      - 'lib.sh'
+      - 'download.sh'
+      - 'mirrors.sh'
+      - '.github/actions/rolling-release/**'
+      - '.github/workflows/build-qemu-user.yml'
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+env:
+  PACKAGE: qemu-user-linux-x86_64
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config ninja-build python3-venv python3-setuptools python3-wheel \
+            libglib2.0-dev zlib1g-dev curl xz-utils file
+
+      - name: Build and verify static Linux user emulators
+        shell: bash
+        run: |
+          source ./lib.sh
+          # 上游发布归档包含构建所需的子项目。
+          src="qemu-${QEMU_REF#v}"
+          download_mirrored qemu "$src.tar.xz" "$src.tar.xz"
+          extract_source_archive "$src.tar.xz" "$src"
+
+          cpus=(aarch64 i386 loongarch64 riscv32 riscv64 x86_64)
+          targets=("${cpus[@]/%/-linux-user}")
+          ./build-qemu.sh --src-dir "$src" --build-dir build-user --static --no-install \
+            --targets "$(IFS=,; echo "${targets[*]}")"
+
+          mkdir -p "$PACKAGE/bin"
+          binaries=()
+          for cpu in "${cpus[@]}"; do
+            exe="$PACKAGE/bin/qemu-$cpu"
+            install -s -m 755 "build-user/qemu-$cpu" "$exe"
+            binaries+=("$exe")
+            "$exe" --version
+          done
+          verify_static_binaries --require "${binaries[@]}"
+          cp "$src"/COPYING{,.LIB} "$PACKAGE/"
+          {
+            echo "Repository : $GITHUB_SHA"
+            echo "QEMU       : $QEMU_REF"
+            echo "Host       : Linux x86_64"
+            echo "Targets    : ${cpus[*]}"
+            echo "Source     : ${DOWNLOAD_URL:-$src.tar.xz}"
+          } > "$PACKAGE/VERSIONS.txt"
+          tar -cJf "$PACKAGE.tar.xz" "$PACKAGE"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ env.PACKAGE }}.tar.xz
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: write
+    concurrency:
+      group: release-latest-qemu
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ${{ env.PACKAGE }}.tar.xz
+          path: release/
+          merge-multiple: true
+      - name: Prepare release files
+        run: |
+          cd release
+          tar -xOf "$PACKAGE.tar.xz" "$PACKAGE/VERSIONS.txt" > VERSIONS.txt
+      - uses: ./.github/actions/rolling-release
+        with:
+          tag_name: latest-qemu
+          name: Static QEMU User for Linux x86_64
+          body: |
+            在 Linux x86_64 宿主机上运行其他架构的 Linux 用户态程序。
+            `qemu-user-linux-x86_64.tar.xz` 包含六个静态模拟器，版本和目标列表见 `VERSIONS.txt`。
+
+            ```bash
+            tar -xJf qemu-user-linux-x86_64.tar.xz
+            ./qemu-user-linux-x86_64/bin/qemu-riscv64 ./hello-static
+            ```
