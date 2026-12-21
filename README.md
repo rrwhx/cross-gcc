@@ -199,7 +199,7 @@ target=riscv64-linux-gnu
     --install-dir "./staging-$target" --manifest "manifests/$target.json"
 ```
 
-`--release` 选择默认的九个包。要单独构建某些包，可将它替换为 `--only mbw,sqlite3,zstd`。
+`--release --static` 构建默认的 13 个包。要单独构建某些包，可将 `--release` 替换为 `--only mbw,sqlite3,zstd`。
 `--strip` 使用目标工具链的 strip 处理本次安装在 `bin/` 和 `sbin/` 下的 ELF 程序，
 保留静态库、脚本和符号链接。清单记录处理后的文件大小和 SHA256。
 
@@ -552,13 +552,17 @@ tar -xJf qemu-user-linux-x86_64.tar.xz
 
 | 类型 | 包 |
 |------|----|
-| 基准测试程序 | `coremark`（CPU）、`fio`（I/O）、`mbw`（内存带宽） |
+| 基准和压力测试 | `coremark`（CPU）、`fio`（I/O）、`mbw`（内存带宽）、`stress-ng`（系统压力）、`memtester`（内存校验） |
+| 系统诊断与网络测试 | `strace`（系统调用）、`iperf3`（网络吞吐量） |
 | 命令行程序、静态库和头文件 | `lz4`、`zstd`、`sqlite3` |
 | 静态库和头文件 | `zlib`、`zlib-ng`、`snappy` |
 
 手动运行和自动构建统一使用 `--release` 发布完整默认集。按需构建部分包可在本地使用 `--only`。
 包内 `manifests/<target>.json` 记录构建清单，`manifests/toolchain.txt` 记录工具链信息。
 
+- `strace`、`stress-ng`、`memtester` 和 `iperf3` 仅支持 `--static`。`strace` 只解码目标原生 ABI。
+- `iperf3` 关闭 OpenSSL 和 SCTP 支持。为避免 QEMU User 下的拥塞算法字段损坏 JSON 输出，
+  当前版本使用系统默认拥塞算法，不提供 `-C` 和 `--snd-timeout`。
 - 静态 SQLite CLI 关闭了 readline 和动态扩展加载。
 - `zlib-ng` 使用独立的 `libz-ng.a`，可与 `zlib` 同时安装和链接。两者有同名类型定义，
   请在不同的源文件中分别包含 `zlib-ng.h` 和 `zlib.h`。

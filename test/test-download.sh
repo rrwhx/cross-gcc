@@ -31,6 +31,12 @@ chmod +x "$tmp/curl"
 ./build-packages.py --native --release --static --strip --dry-run > "$tmp/plan"
 grep -Eq '^mbw +.*/mbw_[0-9.]+\.orig\.tar\.gz$' "$tmp/plan"
 grep -Eq '^sqlite3 +.*/sqlite-autoconf-[0-9]+\.tar\.gz$' "$tmp/plan"
+for pkg in strace stress-ng memtester iperf3; do
+    grep -Eq "^$pkg +.*static +https://" "$tmp/plan"
+    if ./build-packages.py --native --only "$pkg" --shared --dry-run >/dev/null 2>&1; then
+        error "$pkg 不应接受动态链接"
+    fi
+done
 [[ ! -e "$tmp/requests" ]]
 
 # 自动探测一次，父子进程共享；手动镜像置顶且不重复。

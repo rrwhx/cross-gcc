@@ -50,6 +50,9 @@ jobs:
 
       - name: Verify static linking
         run: |
+          for tool in strace stress-ng memtester iperf3; do
+            [[ -x "dist/$PACKAGE/usr/bin/$tool" ]] || { echo "::error::缺少 $tool"; exit 1; }
+          done
           # 静态链接是硬要求: 发布树中任何动态链接的 ELF 可执行文件直接失败。
           # 只看 ELF executable: 库(.a/.so)、头文件、脚本、man 页都不适用
           fail=0; checked=0
@@ -60,7 +63,7 @@ jobs:
                 checked=$((checked+1))
                 echo "$f: $desc"
                 case "$desc" in
-                  *"statically linked"*) ;;
+                  *"statically linked"*|*"static-pie linked"*) ;;
                   *) echo "::error::$f 不是静态链接"; fail=1 ;;
                 esac
                 ;;
@@ -130,7 +133,9 @@ jobs:
             由 `build-packages.py` 构建，ELF 程序均静态链接并执行了 `strip`，可直接放入 initramfs 或经 QEMU 运行。
 
             ### 默认发布集
-            - 基准测试程序：`coremark`、`fio`、`mbw`
+            - 基准和压力测试：`coremark`、`fio`、`mbw`、`stress-ng`、`memtester`
+            - 系统调用跟踪：`strace`（目标原生 ABI）
+            - 网络吞吐量测试：`iperf3`（不含 OpenSSL、SCTP、`-C` 和 `--snd-timeout`）
             - 命令行程序及静态库：`lz4`、`zstd`、`sqlite3`
             - 静态库及头文件：`zlib`、`zlib-ng`、`snappy`
 

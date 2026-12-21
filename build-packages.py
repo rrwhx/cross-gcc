@@ -62,7 +62,7 @@ class PackageDef:
     # 源码获取
     source_url: str = ""          # 自定义下载地址
     archive_ext: str = ""         # 内置镜像组的归档后缀
-    archive_stem: str = ""        # 不含后缀的归档名，默认为“包名-版本”
+    archive_stem: str = ""        # 不含后缀的归档名，可用 {ver}，默认为“包名-版本”
     git_url: str = ""             # git clone
     git_ref: str = ""             # branch/tag/完整提交 SHA，空值表示远端 HEAD
     git_recursive: bool = False
@@ -134,9 +134,13 @@ class PackageDef:
     release_default: bool = False
 
     @property
+    def static_only(self) -> bool:
+        return self.supports_static and not self.supports_shared
+
+    @property
     def archive_name(self) -> str:
         if self.archive_ext:
-            stem = self.archive_stem or f"{self.name}-{self.version}"
+            stem = self.archive_stem.replace("{ver}", self.version) or f"{self.name}-{self.version}"
             return f"{stem}.{self.archive_ext}"
         return self.source_url.replace("{ver}", self.version).rsplit("/", 1)[-1]
 
@@ -382,6 +386,68 @@ register(PackageDef(
     supports_shared=False,
     # 交叉环境下这两个依赖基本不可能满足
     configure_args=["--disable-tcmalloc", "--disable-rdma"],
+    release_default=True,
+))
+
+register(PackageDef(
+    name="strace",
+    version="7.3",
+    description="系统调用跟踪",
+    archive_ext="tar.xz",
+    pkg_type="executable",
+    build_system="autotools",
+    # 只解码目标本身的 ABI，避免交叉编译时检测其他位宽的运行库。
+    configure_args=["--enable-mpers=no", "--without-libunwind", "--without-libdw", "--without-libselinux"],
+    link_args_auto=False,
+    static_env={"LDFLAGS": "-static -pthread"},
+    supports_shared=False,
+    release_default=True,
+))
+
+register(PackageDef(
+    name="stress-ng",
+    version="0.22.02",
+    description="系统压力测试",
+    archive_ext="tar.gz",
+    pkg_type="executable",
+    build_system="make",
+    link_args_auto=False,
+    static_args=["STATIC=1"],
+    make_args=["stress-ng"],
+    has_install_target=False,
+    install_files={"stress-ng": "/usr/bin/stress-ng"},
+    supports_shared=False,
+    release_default=True,
+))
+
+register(PackageDef(
+    name="memtester",
+    version="4.7.1",
+    description="内存读写校验",
+    archive_ext="tar.gz",
+    pkg_type="executable",
+    build_system="custom",
+    custom_builder="build_memtester",
+    install_files={"memtester": "/usr/bin/memtester"},
+    supports_shared=False,
+    release_default=True,
+))
+
+register(PackageDef(
+    name="iperf3",
+    version="3.22.1",
+    description="网络吞吐量测试",
+    archive_ext="tar.gz",
+    archive_stem="iperf-{ver}",
+    pkg_type="executable",
+    build_system="autotools",
+    configure_args=["--without-openssl", "--without-sctp"],
+    # QEMU User 11.0 将 TCP_CONGESTION 字符串按整数返回，导致 -J 输出损坏。
+    # 3.22.1 的 TCP_USER_TIMEOUT 分支也依赖前一选项声明的 saved_errno。
+    static_args=["--enable-static-bin", "iperf3_cv_header_tcp_congestion=no",
+                 "iperf3_cv_header_tcp_user_timeout=no"],
+    static_link_exe=False,
+    supports_shared=False,
     release_default=True,
 ))
 
@@ -699,6 +765,8 @@ class BuildEngine:
         try:
             if self.static and not pkg.supports_static:
                 raise RuntimeError(f"{pkg.name}: 不支持所请求的静态链接")
+            if not self.static and pkg.static_only:
+                raise RuntimeError(f"{pkg.name}: 仅支持静态链接，请指定 --static")
             if pkg.custom_builder and pkg.custom_builder not in CUSTOM_BUILDERS:
                 raise RuntimeError(f"{pkg.name}: 未注册自定义构建函数 '{pkg.custom_builder}'")
             # 获取源码
@@ -1181,6 +1249,22 @@ def custom_builder(name):
     return decorator
 
 
+@custom_builder("build_memtester")
+def _build_memtester(engine: BuildEngine, pkg, src_path, build_dir, inst_dir, result):
+    # 上游从 conf-cc 和 conf-ld 读取命令，安装目标不支持 DESTDIR。
+    # 沿用上游编译选项，直接在独立构建目录生成目标程序。
+    cmd = [engine.env["CC"], "-O2", "-DPOSIX", "-D_POSIX_C_SOURCE=200809L",
+           "-D_FILE_OFFSET_BITS=64", "-DTEST_NARROW_WRITES", "-static",
+           str(src_path / "memtester.c"), str(src_path / "tests.c"), "-o", "memtester"]
+    result.commands.append(shlex.join(cmd))
+    r = run_cmd(cmd, cwd=build_dir, env=engine.env, log_file=engine.log_dir / "memtester_build.log")
+    if r.returncode != 0:
+        raise RuntimeError("memtester 编译失败")
+    if engine.install:
+        engine._install_declared_files(pkg, build_dir, inst_dir, result)
+    engine._collect_outputs(build_dir, inst_dir, result)
+
+
 @custom_builder("build_champsim")
 def _build_champsim(engine: BuildEngine, pkg, src_path, build_dir, inst_dir, result):
     """ChampSim: vcpkg + config.sh + make"""
@@ -1403,7 +1487,7 @@ def main():
             src = pkg.git_url or pkg.archive_source(os.environ)
             if pkg.git_url:
                 src += f" (ref={pkg.git_ref or 'HEAD'})"
-            if args.static and not pkg.supports_static:
+            if (args.static and not pkg.supports_static) or (not args.static and pkg.static_only):
                 link = "FAIL"
                 plan_failed = True
             else:
@@ -1414,7 +1498,7 @@ def main():
               f"  并行: {args.jobs or detect_cpu_count()}"
               f"  工作目录: {Path(args.work_dir).resolve()}\n")
         if plan_failed:
-            error("构建计划包含不支持的静态链接请求")
+            error("构建计划包含不支持的链接方式")
             sys.exit(1)
         return
 

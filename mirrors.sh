@@ -59,6 +59,20 @@ get_mirrors() {
         sqlite3)
             cn=("$macports/sqlite3/$file")
             global=("https://sqlite.org/2026/$file" "https://distfiles.macports.org/sqlite3/$file") ;;
+        strace)
+            cn=("$tuna/$gentoo" "$bfsu/$gentoo")
+            global=("https://strace.io/files/$ver/$file") ;;
+        stress-ng)
+            cn=("$macports/stress-ng/$file")
+            global=("https://github.com/ColinIanKing/stress-ng/archive/refs/tags/V$ver.tar.gz"
+                    "https://distfiles.macports.org/stress-ng/$file") ;;
+        memtester)
+            cn=("$macports/memtester/$file")
+            global=("https://pyropus.ca/software/memtester/old-versions/$file"
+                    "https://distfiles.macports.org/memtester/$file") ;;
+        iperf3)
+            cn=("$macports/iperf3/$file")
+            global=("https://downloads.es.net/pub/iperf/$file" "https://distfiles.macports.org/iperf3/$file") ;;
         jemalloc)
             cn=("$macports/jemalloc/$file")
             global=("https://github.com/jemalloc/jemalloc/releases/download/$ver/$file") ;;
