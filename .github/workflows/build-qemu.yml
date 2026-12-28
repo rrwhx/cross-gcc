@@ -30,7 +30,11 @@ jobs:
             runner: ubuntu-24.04
           - host: aarch64
             runner: ubuntu-24.04-arm
+          - host: riscv64
+            runner: ubuntu-24.04
     runs-on: ${{ matrix.runner }}
+    env:
+      QEMU_HOST: ${{ matrix.host }}
     # 控制自动探测到的开发库，避免宿主机预装的动态库影响静态链接。
     container: ubuntu:24.04
     steps:
@@ -38,15 +42,29 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            build-essential pkg-config ninja-build meson flex bison \
-            python3-venv python3-setuptools python3-wheel python3-tomli \
-            ca-certificates git curl file xz-utils bzip2 \
-            libglib2.0-dev libpixman-1-dev libslirp-dev libfdt-dev libcap-ng-dev libattr1-dev \
-            zlib1g-dev libzstd-dev liblzma-dev liblzo2-dev libbz2-dev \
-            libaio-dev liburing-dev libnuma-dev libseccomp-dev libfuse3-dev \
+          build_deps=(
+            build-essential pkg-config ninja-build meson flex bison
+            python3-venv python3-setuptools python3-wheel python3-tomli
+            ca-certificates git curl file xz-utils bzip2
+          )
+          host_deps=(
+            libglib2.0-dev libpixman-1-dev libslirp-dev libfdt-dev libcap-ng-dev libattr1-dev
+            zlib1g-dev libzstd-dev liblzma-dev liblzo2-dev libbz2-dev
+            libaio-dev liburing-dev libnuma-dev libseccomp-dev libfuse3-dev
             libpng-dev libjpeg-dev libncurses-dev libcapstone-dev libgmp-dev nettle-dev
+          )
+          if [[ "$QEMU_HOST" == riscv64 ]]; then
+            # 保留原生构建工具。RISC-V 的库和 pkg-config 配置来自 Ubuntu Ports。
+            dpkg --add-architecture riscv64
+            sed -i '/^Types: deb$/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
+            printf 'deb [arch=riscv64] http://ports.ubuntu.com/ubuntu-ports/ %s main universe\n' \
+              noble noble-updates noble-security > /etc/apt/sources.list.d/riscv64.list
+            build_deps+=(libglib2.0-dev zlib1g-dev gcc-riscv64-linux-gnu g++-riscv64-linux-gnu
+                         libc6-dev-riscv64-cross pkgconf:riscv64 qemu-user)
+            host_deps=("${host_deps[@]/%/:riscv64}")
+          fi
+          apt-get update
+          apt-get install -y --no-install-recommends "${build_deps[@]}" "${host_deps[@]}"
 
       - uses: actions/checkout@v5
 
@@ -80,7 +98,7 @@ jobs:
       - name: Extract build versions
         run: |
           cd release
-          for host in x86_64 aarch64; do
+          for host in x86_64 aarch64 riscv64; do
             package="qemu-linux-$host"
             echo "[$package]"
             tar -xOf "$package.tar.xz" "$package/VERSIONS.txt"
@@ -91,7 +109,9 @@ jobs:
           tag_name: latest-qemu
           name: Static QEMU for Linux
           body: |
-            根据运行 QEMU 的 Linux 宿主机架构选择 `qemu-linux-x86_64.tar.xz` 或 `qemu-linux-aarch64.tar.xz`。每个包包含 15 个静态可执行文件，版本和目标列表见 `VERSIONS.txt`。
+            根据运行 QEMU 的 Linux 宿主机架构选择 `qemu-linux-<arch>.tar.xz`，支持 x86_64、aarch64 和 riscv64。每个包包含 15 个静态可执行文件，版本和目标列表见 `VERSIONS.txt`。
+
+            x86_64 和 aarch64 原生构建。riscv64 由 x86_64 交叉编译，使用 QEMU User 进行冒烟测试。
 
             | 组件 | 用途 |
             |---|---|

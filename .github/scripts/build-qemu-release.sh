@@ -3,7 +3,19 @@
 set -euo pipefail
 source ./lib.sh
 
-host=$(uname -m)
+build_arch=$(uname -m)
+host=${QEMU_HOST:-$build_arch}
+cross_args=()
+runner=()
+strip_program=strip
+if [[ "$host" != "$build_arch" ]]; then
+    [[ "$build_arch" == x86_64 && "$host" == riscv64 ]] \
+        || error "不支持从 $build_arch 交叉构建 $host 宿主的 QEMU"
+    cross_args=(--cross-prefix=riscv64-linux-gnu- --cpu=riscv64 --host-cc=gcc)
+    strip_program=riscv64-linux-gnu-strip
+    runner=(qemu-riscv64)
+fi
+
 user_cpus=(aarch64 i386 loongarch64 riscv32 riscv64 x86_64)
 system_cpus=(aarch64 i386 loongarch64 riscv64 x86_64)
 utils=(qemu-img qemu-io qemu-nbd qemu-storage-daemon)
@@ -15,7 +27,7 @@ extract_source_archive "$src.tar.xz" "$src"
 # 保留上游的功能探测。Ubuntu 24.04 缺少以下后端的部分静态依赖。
 ./build-qemu.sh --src-dir "$src" --build-dir build-qemu --install-dir install-qemu \
     --static --targets "$(IFS=,; echo "${targets[*]}")" -- \
-    --disable-download --enable-tools --enable-tcg --enable-kvm \
+    "${cross_args[@]}" --disable-download --enable-tools --enable-tcg --enable-kvm \
     --enable-slirp --enable-virtfs --enable-vnc \
     --disable-gio --disable-curl --disable-libiscsi --disable-libusb --disable-usb-redir
 
@@ -40,8 +52,8 @@ cp "$src"/{COPYING,COPYING.LIB,LICENSE} "$root/"
 
 programs=("${user_cpus[@]/#/qemu-}" "${system_cpus[@]/#/qemu-system-}" "${utils[@]}")
 for program in "${programs[@]}"; do
-    install -s -m 755 "install-qemu/bin/$program" "$bin/"
-    "$bin/$program" --version
+    install -s --strip-program="$strip_program" -m 755 "install-qemu/bin/$program" "$bin/"
+    "${runner[@]}" "$bin/$program" --version
 done
 verify_static_binaries --require "$bin"/*
 
@@ -61,13 +73,13 @@ cp "$src"/roms/seabios/COPYING* "$root/licenses/seabios/"
 
 # 使用待发布的程序验证 SLIRP 和磁盘读写。
 step "验证系统模拟器与磁盘工具"
-printf 'info usernet\nquit\n' | timeout 30 "$bin/qemu-system-x86_64" \
+printf 'info usernet\nquit\n' | timeout 30 "${runner[@]}" "$bin/qemu-system-x86_64" \
     -M q35 -S -display none -monitor stdio \
     -netdev user,id=net0,restrict=on -device virtio-net-pci,netdev=net0 > "$stage/usernet.log"
 grep -Fq net0 "$stage/usernet.log" || error "SLIRP 网络初始化失败"
-"$bin/qemu-img" create -f qcow2 "$stage/test.qcow2" 16M
-"$bin/qemu-io" -f qcow2 -c 'write -P 0x5a 0 64k' -c 'read -P 0x5a 0 64k' "$stage/test.qcow2"
-"$bin/qemu-img" check "$stage/test.qcow2"
+"${runner[@]}" "$bin/qemu-img" create -f qcow2 "$stage/test.qcow2" 16M
+"${runner[@]}" "$bin/qemu-io" -f qcow2 -c 'write -P 0x5a 0 64k' -c 'read -P 0x5a 0 64k' "$stage/test.qcow2"
+"${runner[@]}" "$bin/qemu-img" check "$stage/test.qcow2"
 
 tar -cJf "$stage/$package.tar.xz" -C "$stage" "$package"
 mv -f "$stage/$package.tar.xz" release/

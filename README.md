@@ -535,7 +535,13 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 
 #### 静态 QEMU
 
-[`latest-qemu`](https://github.com/rrwhx/cross-gcc/releases/tag/latest-qemu) 按运行 QEMU 的 Linux 宿主机架构提供 [`qemu-linux-x86_64.tar.xz`](https://github.com/rrwhx/cross-gcc/releases/download/latest-qemu/qemu-linux-x86_64.tar.xz) 和 [`qemu-linux-aarch64.tar.xz`](https://github.com/rrwhx/cross-gcc/releases/download/latest-qemu/qemu-linux-aarch64.tar.xz)。两个包包含相同的模拟目标和工具，版本由 `versions.env` 的 `QEMU_REF` 指定。
+[`latest-qemu`](https://github.com/rrwhx/cross-gcc/releases/tag/latest-qemu) 按运行 QEMU 的 Linux 宿主机架构发布。各包包含相同的模拟目标和工具，实际版本见 `VERSIONS.txt`。
+
+| 宿主机 | 下载 | 构建方式 |
+|---|---|---|
+| x86_64 | [`qemu-linux-x86_64.tar.xz`](https://github.com/rrwhx/cross-gcc/releases/download/latest-qemu/qemu-linux-x86_64.tar.xz) | 原生编译 |
+| AArch64 | [`qemu-linux-aarch64.tar.xz`](https://github.com/rrwhx/cross-gcc/releases/download/latest-qemu/qemu-linux-aarch64.tar.xz) | 原生编译 |
+| RISC-V 64 | [`qemu-linux-riscv64.tar.xz`](https://github.com/rrwhx/cross-gcc/releases/download/latest-qemu/qemu-linux-riscv64.tar.xz) | 在 x86_64 上交叉编译，使用 QEMU User 冒烟测试 |
 
 | 组件 | 内容 |
 |---|---|
@@ -562,7 +568,10 @@ qemu-img create -f qcow2 disk.qcow2 1G
 qemu-img info disk.qcow2
 ```
 
-在安装好依赖的 Linux x86_64 或 AArch64 环境中，可从仓库根目录执行 `GITHUB_SHA=$(git rev-parse HEAD) bash .github/scripts/build-qemu-release.sh` 原生构建宿主机对应的包。依赖列表见 `.github/workflows/build-qemu.yml`。单独运行 `build-qemu.sh` 时，可在 `--` 后附加上游 configure 参数。
+安装依赖后，在仓库根目录执行 `GITHUB_SHA=$(git rev-parse HEAD) bash .github/scripts/build-qemu-release.sh` 原生构建宿主机对应的包。
+三个宿主包统一使用 `versions.env` 中的 `QEMU_REF`。
+在 x86_64 上交叉构建 RISC-V 宿主包时，按 `.github/workflows/build-qemu.yml` 配置 Ubuntu 24.04 Multiarch，安装 RISC-V 交叉编译器和 `:riscv64` 开发库，再为上述命令设置 `QEMU_HOST=riscv64`。
+`build-qemu.sh --arch` 指定模拟目标，上游 configure 参数可在 `--` 后传递。
 
 #### 程序与静态库
 
