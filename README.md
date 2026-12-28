@@ -524,7 +524,7 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 - **`build.yml`** 构建 GCC 交叉编译工具链 `cross-<target>.tar.xz`，经 `test-toolchain.sh` 冒烟测试后发布到 `latest-toolchain`。32 位 x86 使用 `cross-i686-linux-gnu.tar.xz`，静态测试程序由 `qemu-i386` 运行。
 - **`build-programs.yml`** 将目标程序和库发布到 `latest-programs`。`programs-<target>.tar.gz` 解压到同名目录，保留 `usr/bin/`、`usr/lib/`、`usr/include/` 和 `manifests/`。例如 RISC-V 的目标三元组是 `riscv64-linux-gnu`。
 - **`build-kernel-boot-bundles.yml`** 在 Ubuntu 26.04 上构建并测试内核发布包。每个架构的两种内核共用 Linux 源码、BusyBox、CoreMark 和 initramfs。
-- **`build-qemu-user.yml`** 为 Linux x86_64 宿主机构建静态 QEMU User，发布到 `latest-qemu`。
+- **`build-qemu.yml`** 在 Ubuntu 24.04 容器中构建静态 QEMU，将 User、System 和 Utils 合并为一个压缩包发布到 `latest-qemu`。
 
 程序包和内核构建共用 `.github/scripts/prepare-toolchain.sh`，按目标三元组下载 `latest-toolchain` 中已发布的 glibc 工具链。
 同一提交触发多条工作流时，程序包和内核构建不会等待新工具链发布。仅内核工作流在 i686 附件返回 HTTP 404 时使用 Ubuntu 交叉工具链。
@@ -533,18 +533,35 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 各工作流按标签串行更新滚动 Release，保留固定下载地址。发布时覆盖同名附件，提供 `VERSIONS.txt` 和 `SHA256SUMS.txt`。
 远端附件全部通过 SHA256 校验后，CI 将对应的 `latest-*` 标签移到构建提交，再清理本工作流已停发的包，保留其他手动上传的附件。
 
-#### 静态 QEMU User
+#### 静态 QEMU
 
-`qemu-user-linux-x86_64.tar.xz` 包含 `qemu-aarch64`、`qemu-i386`、`qemu-loongarch64`、
-`qemu-riscv32`、`qemu-riscv64` 和 `qemu-x86_64`，版本由 `versions.env` 的 `QEMU_REF` 指定。
-这些程序用于运行 Linux 用户态 ELF。动态链接的目标程序仍需目标架构的加载器和运行库。
-启动完整内核需要另行安装 `qemu-system-*`。
+[`latest-qemu`](https://github.com/rrwhx/cross-gcc/releases/tag/latest-qemu) 提供 [`qemu-linux-x86_64.tar.xz`](https://github.com/rrwhx/cross-gcc/releases/download/latest-qemu/qemu-linux-x86_64.tar.xz)，适用于 Linux x86_64 宿主机。版本由 `versions.env` 的 `QEMU_REF` 指定。
+
+| 组件 | 内容 |
+|---|---|
+| User | 六个 Linux 用户态模拟器，支持 aarch64、i386、loongarch64、riscv32、riscv64 和 x86_64 |
+| System | 五个系统模拟器，支持 aarch64、i386、loongarch64、riscv64 和 x86_64，附带启动固件、网卡 ROM 和 VNC 键盘映射 |
+| Utils | `qemu-img`、`qemu-io`、`qemu-nbd` 和 `qemu-storage-daemon` |
+
+动态链接的目标程序仍需目标架构的加载器和运行库。系统模拟器支持 TCG、SLIRP 用户态网络、9P 和 VNC。使用 KVM 还需要宿主机支持并允许访问 `/dev/kvm`。使用 TCG 插件时，请通过 `build-qemu.sh` 构建动态链接版本。
 
 ```bash
-tar -xJf qemu-user-linux-x86_64.tar.xz
+tar -xJf qemu-linux-x86_64.tar.xz
+export PATH="$PWD/qemu-linux-x86_64/bin:$PATH"
+
+# 运行用户态程序
 ./test-toolchain.sh --toolchain-dir ./cross-riscv64-linux-gnu \
-    --target riscv64-linux-gnu --qemu-dir ./qemu-user-linux-x86_64/bin --strict
+    --target riscv64-linux-gnu --qemu-dir ./qemu-linux-x86_64/bin --strict
+
+# 启动已解压的内核包。移动系统模拟器时请保留 bin/ 与 share/qemu/ 的相对位置。
+./linux-min-riscv64/boot.sh 'uname -m'
+
+# 创建并查看磁盘镜像
+qemu-img create -f qcow2 disk.qcow2 1G
+qemu-img info disk.qcow2
 ```
+
+在安装好依赖的 Linux x86_64 环境中，可从仓库根目录执行 `GITHUB_SHA=$(git rev-parse HEAD) bash .github/scripts/build-qemu-release.sh` 复现打包。依赖列表见 `.github/workflows/build-qemu.yml`。单独运行 `build-qemu.sh` 时，可在 `--` 后附加上游 configure 参数。
 
 #### 程序与静态库
 

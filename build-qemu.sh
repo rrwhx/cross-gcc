@@ -31,11 +31,12 @@ REF="$QEMU_REF"
 DO_INSTALL=true
 DO_DEPS=false
 STATIC_BUILD=false
+configure_extra_args=()
 HOST_OS="$(uname -s)"
 
 usage() {
     cat <<EOF
-用法: $(basename "$0") [选项]
+用法: $(basename "$0") [选项] [-- QEMU 配置参数...]
 
 从源码构建 QEMU。默认构建 riscv64 系统模拟；Linux 主机还构建 Linux 用户态模拟。
 
@@ -54,12 +55,10 @@ usage() {
      --no-install    跳过 make install
      --deps          安装系统依赖 (Linux 需 sudo，macOS 使用 Homebrew)
      --no-deps       跳过系统依赖安装 (默认)
-     --static        静态链接 qemu 自身的可执行文件 (透传 QEMU 的 --static)，产物不依赖
-                     host 的共享库，可随意拷贝到同架构机器执行。需要系统提供静态库
-                     (libglib-2.0.a / libpixman-1.a / libz.a 等)；*-linux-user 目标最
-                     稳定，*-softmmu 在缺少静态库的发行版上可能配置失败。
-                     构建/安装目录会自动追加 -static 后缀，与动态构建互不干扰。
-                     macOS 不支持静态链接主机可执行文件。
+     --static        静态链接宿主可执行文件，需提供所用依赖的静态库。
+                     系统模拟仍需固件和键盘映射，静态构建不支持 TCG 插件。
+                     默认构建/安装目录追加 -static 后缀。macOS 不支持此选项。
+     --              后续参数原样传给 QEMU configure，例如 --enable-tools
   -h,--help          显示帮助
 
 示例:
@@ -92,6 +91,7 @@ while [[ $# -gt 0 ]]; do
         --deps)        DO_DEPS=true;     shift  ;;
         --no-deps)     DO_DEPS=false;    shift  ;;
         --static)      STATIC_BUILD=true; shift ;;
+        --)            shift; configure_extra_args=("$@"); break ;;
         -h|--help)     usage ;;
         *) error "未知选项: $1"; usage ;;
     esac
@@ -265,7 +265,6 @@ mkdir -p "$BUILD_DIR"
 cd "$BUILD_DIR"
 
 step "=== 配置 QEMU ==="
-configure_extra_args=()
 if [[ "$STATIC_BUILD" == true ]]; then
     configure_extra_args+=(--static)
 fi

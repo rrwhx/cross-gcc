@@ -1,0 +1,97 @@
+name: Build Static QEMU
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'build-qemu.sh'
+      - 'versions.env'
+      - 'lib.sh'
+      - 'download.sh'
+      - 'mirrors.sh'
+      - '.github/actions/rolling-release/**'
+      - '.github/scripts/build-qemu-release.sh'
+      - '.github/workflows/build-qemu.yml'
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    # 控制自动探测到的开发库，避免宿主机预装的动态库影响静态链接。
+    container: ubuntu:24.04
+    steps:
+      - name: Install build dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential pkg-config ninja-build meson flex bison \
+            python3-venv python3-setuptools python3-wheel python3-tomli \
+            ca-certificates git curl file xz-utils bzip2 \
+            libglib2.0-dev libpixman-1-dev libslirp-dev libfdt-dev libcap-ng-dev libattr1-dev \
+            zlib1g-dev libzstd-dev liblzma-dev liblzo2-dev libbz2-dev \
+            libaio-dev liburing-dev libnuma-dev libseccomp-dev libfuse3-dev \
+            libpng-dev libjpeg-dev libncurses-dev libcapstone-dev libgmp-dev nettle-dev
+
+      - uses: actions/checkout@v5
+
+      - name: Build, verify and package QEMU
+        run: bash .github/scripts/build-qemu-release.sh
+
+      - name: Upload static QEMU bundle
+        uses: actions/upload-artifact@v7
+        with:
+          path: release/qemu-linux-x86_64.tar.xz
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: write
+    concurrency:
+      group: release-latest-qemu
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: qemu-linux-x86_64.tar.xz
+          path: release/
+          merge-multiple: true
+      - name: Extract build versions
+        run: |
+          cd release
+          tar -xOf qemu-linux-x86_64.tar.xz qemu-linux-x86_64/VERSIONS.txt > VERSIONS.txt
+      - uses: ./.github/actions/rolling-release
+        with:
+          tag_name: latest-qemu
+          name: Static QEMU for Linux x86_64
+          body: |
+            `qemu-linux-x86_64.tar.xz` 包含 15 个静态可执行文件，均在 Linux x86_64 宿主机上运行。版本和目标列表见 `VERSIONS.txt`。
+
+            | 组件 | 用途 |
+            |---|---|
+            | User | 运行 aarch64、i386、loongarch64、riscv32、riscv64 和 x86_64 的 Linux 用户态程序 |
+            | System | 启动 aarch64、i386、loongarch64、riscv64 和 x86_64 虚拟机，含固件、网卡 ROM 和键盘映射 |
+            | Utils | 磁盘工具 `qemu-img`、`qemu-io`、`qemu-nbd` 和 `qemu-storage-daemon` |
+
+            系统模拟器请保留 `bin/` 和 `share/qemu/` 的相对位置。支持 SLIRP、9P 和 VNC。静态构建不支持 TCG 动态插件。
+
+            ```bash
+            tar -xJf qemu-linux-x86_64.tar.xz
+            export PATH="$PWD/qemu-linux-x86_64/bin:$PATH"
+            qemu-riscv64 ./hello-static
+            ./linux-min-riscv64/boot.sh 'uname -m'
+            qemu-img create -f qcow2 disk.qcow2 1G
+            ```
