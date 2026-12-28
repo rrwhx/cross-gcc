@@ -48,11 +48,18 @@ jobs:
           cp toolchain.txt "$dist/manifests/"
           find "$dist" -type f | sort
 
-      - name: Verify static linking
+      - name: Verify target architecture and static linking
         run: |
-          for tool in strace stress-ng memtester iperf3; do
+          for tool in coremark fio mbw strace stress-ng memtester iperf3 lz4 zstd sqlite3; do
             [[ -x "dist/$PACKAGE/usr/bin/$tool" ]] || { echo "::error::缺少 $tool"; exit 1; }
           done
+          # 与交叉编译器生成的目标文件对照，避免把宿主机程序打入目标包。
+          elf_arch() {
+            LC_ALL=C "${CROSS_PREFIX}readelf" -h "$1" | awk '/Class:|Machine:/'
+          }
+          "${CROSS_PREFIX}gcc" -x c -c /dev/null -o "$RUNNER_TEMP/target.o"
+          expected=$(elf_arch "$RUNNER_TEMP/target.o")
+          [[ -n "$expected" ]] || exit 1
           # 静态链接是硬要求: 发布树中任何动态链接的 ELF 可执行文件直接失败。
           # 只看 ELF executable: 库(.a/.so)、头文件、脚本、man 页都不适用
           fail=0; checked=0
@@ -62,6 +69,7 @@ jobs:
               *ELF*executable*)
                 checked=$((checked+1))
                 echo "$f: $desc"
+                [[ $(elf_arch "$f") == "$expected" ]] || { echo "::error::$f 架构与 $TARGET 不符"; exit 1; }
                 case "$desc" in
                   *"statically linked"*|*"static-pie linked"*) ;;
                   *) echo "::error::$f 不是静态链接"; fail=1 ;;

@@ -535,7 +535,7 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 
 #### 静态 QEMU
 
-[`latest-qemu`](https://github.com/rrwhx/cross-gcc/releases/tag/latest-qemu) 提供 [`qemu-linux-x86_64.tar.xz`](https://github.com/rrwhx/cross-gcc/releases/download/latest-qemu/qemu-linux-x86_64.tar.xz)，适用于 Linux x86_64 宿主机。版本由 `versions.env` 的 `QEMU_REF` 指定。
+[`latest-qemu`](https://github.com/rrwhx/cross-gcc/releases/tag/latest-qemu) 按运行 QEMU 的 Linux 宿主机架构提供 [`qemu-linux-x86_64.tar.xz`](https://github.com/rrwhx/cross-gcc/releases/download/latest-qemu/qemu-linux-x86_64.tar.xz) 和 [`qemu-linux-aarch64.tar.xz`](https://github.com/rrwhx/cross-gcc/releases/download/latest-qemu/qemu-linux-aarch64.tar.xz)。两个包包含相同的模拟目标和工具，版本由 `versions.env` 的 `QEMU_REF` 指定。
 
 | 组件 | 内容 |
 |---|---|
@@ -546,12 +546,13 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 动态链接的目标程序仍需目标架构的加载器和运行库。系统模拟器支持 TCG、SLIRP 用户态网络、9P 和 VNC。使用 KVM 还需要宿主机支持并允许访问 `/dev/kvm`。使用 TCG 插件时，请通过 `build-qemu.sh` 构建动态链接版本。
 
 ```bash
-tar -xJf qemu-linux-x86_64.tar.xz
-export PATH="$PWD/qemu-linux-x86_64/bin:$PATH"
+package="qemu-linux-$(uname -m)"
+tar -xJf "$package.tar.xz"
+export PATH="$PWD/$package/bin:$PATH"
 
 # 运行用户态程序
 ./test-toolchain.sh --toolchain-dir ./cross-riscv64-linux-gnu \
-    --target riscv64-linux-gnu --qemu-dir ./qemu-linux-x86_64/bin --strict
+    --target riscv64-linux-gnu --qemu-dir "./$package/bin" --strict
 
 # 启动已解压的内核包。移动系统模拟器时请保留 bin/ 与 share/qemu/ 的相对位置。
 ./linux-min-riscv64/boot.sh 'uname -m'
@@ -561,11 +562,11 @@ qemu-img create -f qcow2 disk.qcow2 1G
 qemu-img info disk.qcow2
 ```
 
-在安装好依赖的 Linux x86_64 环境中，可从仓库根目录执行 `GITHUB_SHA=$(git rev-parse HEAD) bash .github/scripts/build-qemu-release.sh` 复现打包。依赖列表见 `.github/workflows/build-qemu.yml`。单独运行 `build-qemu.sh` 时，可在 `--` 后附加上游 configure 参数。
+在安装好依赖的 Linux x86_64 或 AArch64 环境中，可从仓库根目录执行 `GITHUB_SHA=$(git rev-parse HEAD) bash .github/scripts/build-qemu-release.sh` 原生构建宿主机对应的包。依赖列表见 `.github/workflows/build-qemu.yml`。单独运行 `build-qemu.sh` 时，可在 `--` 后附加上游 configure 参数。
 
 #### 程序与静态库
 
-`latest-programs` 为 riscv64、aarch64、i686、x86_64 和 loongarch64 分别发布一个安装树。默认包含以下内容。
+[`latest-programs`](https://github.com/rrwhx/cross-gcc/releases/tag/latest-programs) 按程序运行的目标架构发布安装树，覆盖 [riscv64](https://github.com/rrwhx/cross-gcc/releases/download/latest-programs/programs-riscv64-linux-gnu.tar.gz)、[aarch64](https://github.com/rrwhx/cross-gcc/releases/download/latest-programs/programs-aarch64-linux-gnu.tar.gz)、i686、x86_64 和 loongarch64。默认包含以下内容。
 
 | 类型 | 包 |
 |------|----|

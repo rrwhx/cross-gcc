@@ -3,6 +3,7 @@
 set -euo pipefail
 source ./lib.sh
 
+host=$(uname -m)
 user_cpus=(aarch64 i386 loongarch64 riscv32 riscv64 x86_64)
 system_cpus=(aarch64 i386 loongarch64 riscv64 x86_64)
 utils=(qemu-img qemu-io qemu-nbd qemu-storage-daemon)
@@ -21,7 +22,7 @@ extract_source_archive "$src.tar.xz" "$src"
 mkdir -p release
 stage=$(mktemp -d release/.qemu.XXXXXXXX)
 trap 'assert_safe_to_delete "$stage" && rm -rf -- "$stage"' EXIT
-package=qemu-linux-x86_64
+package="qemu-linux-$host"
 root="$stage/$package"
 bin="$root/bin"
 data="$root/share/qemu"
@@ -30,7 +31,7 @@ cp "$src"/{COPYING,COPYING.LIB,LICENSE} "$root/"
 {
     echo "Repository : $GITHUB_SHA"
     echo "QEMU       : $QEMU_REF"
-    echo "Host       : Linux x86_64"
+    echo "Host       : Linux $host"
     echo "User       : ${user_cpus[*]}"
     echo "System     : ${system_cpus[*]}"
     echo "Utils      : ${utils[*]}"

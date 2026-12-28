@@ -22,7 +22,15 @@ defaults:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: x86_64
+            runner: ubuntu-24.04
+          - host: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     # 控制自动探测到的开发库，避免宿主机预装的动态库影响静态链接。
     container: ubuntu:24.04
     steps:
@@ -48,7 +56,7 @@ jobs:
       - name: Upload static QEMU bundle
         uses: actions/upload-artifact@v7
         with:
-          path: release/qemu-linux-x86_64.tar.xz
+          path: release/qemu-linux-${{ matrix.host }}.tar.xz
           archive: false
           if-no-files-found: error
           retention-days: 7
@@ -66,19 +74,24 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v8
         with:
-          pattern: qemu-linux-x86_64.tar.xz
+          pattern: qemu-linux-*.tar.xz
           path: release/
           merge-multiple: true
       - name: Extract build versions
         run: |
           cd release
-          tar -xOf qemu-linux-x86_64.tar.xz qemu-linux-x86_64/VERSIONS.txt > VERSIONS.txt
+          for host in x86_64 aarch64; do
+            package="qemu-linux-$host"
+            echo "[$package]"
+            tar -xOf "$package.tar.xz" "$package/VERSIONS.txt"
+            echo
+          done > VERSIONS.txt
       - uses: ./.github/actions/rolling-release
         with:
           tag_name: latest-qemu
-          name: Static QEMU for Linux x86_64
+          name: Static QEMU for Linux
           body: |
-            `qemu-linux-x86_64.tar.xz` 包含 15 个静态可执行文件，均在 Linux x86_64 宿主机上运行。版本和目标列表见 `VERSIONS.txt`。
+            根据运行 QEMU 的 Linux 宿主机架构选择 `qemu-linux-x86_64.tar.xz` 或 `qemu-linux-aarch64.tar.xz`。每个包包含 15 个静态可执行文件，版本和目标列表见 `VERSIONS.txt`。
 
             | 组件 | 用途 |
             |---|---|
@@ -89,8 +102,9 @@ jobs:
             系统模拟器请保留 `bin/` 和 `share/qemu/` 的相对位置。支持 SLIRP、9P 和 VNC。静态构建不支持 TCG 动态插件。
 
             ```bash
-            tar -xJf qemu-linux-x86_64.tar.xz
-            export PATH="$PWD/qemu-linux-x86_64/bin:$PATH"
+            package="qemu-linux-$(uname -m)"
+            tar -xJf "$package.tar.xz"
+            export PATH="$PWD/$package/bin:$PATH"
             qemu-riscv64 ./hello-static
             ./linux-min-riscv64/boot.sh 'uname -m'
             qemu-img create -f qcow2 disk.qcow2 1G
