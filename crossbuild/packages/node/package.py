@@ -42,6 +42,9 @@ def build(engine, pkg, src, work, dest, result):
            "--fully-static", "--openssl-no-asm", "--without-npm", "--ninja"]
     if not engine.native:
         cmd.append("--cross-compiling")
+    if cpu == "loongarch64":
+        # 该版本的 LoongArch JIT 在 QEMU User 下运行脚本时崩溃，使用内置解释器。
+        cmd.append("--v8-options=--jitless")
     if int(pkg.version.split(".")[0]) >= 26:
         # 避免根据宿主 Rust 工具链的安装情况改变产物或误链接宿主库。
         cmd.append("--v8-disable-temporal-support")
