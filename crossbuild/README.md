@@ -23,7 +23,7 @@
 
 用 `--list` 查看每个包支持的链接方式和默认值。命令行和 profile 都未指定链接方式时，支持静态链接的包默认使用 `static`，其余包使用 `shared`。例如 `./crossbuild/build.py --only coremark,champsim --native` 会静态构建 CoreMark，并允许 ChampSim 使用动态依赖。静态构建失败时不会自动切换链接方式。
 
-已有 V8 工作树可用 `--v8-root /path/to/v8`。V8 单独构建，使用固定版本的 Clang、默认 RISC-V ISA 和系统交叉静态库。不要给 V8 传普通工具链或 ISA 参数。首次下载会同步 Chromium 依赖，需较大磁盘空间。见 [V8 独立复现](packages/v8/README.md)。
+已有 V8 工作树可用 `--v8-root /path/to/v8`。V8 单独构建，支持 Linux x86_64、aarch64 和 riscv64。用 `--target` 选择目标，或用 `--native` 构建本机版本。V8 使用内置 Clang，GCC 工具链只提供静态运行库，使用目标默认 ISA。首次下载会同步 Chromium 依赖，需较大磁盘空间。见 [V8 独立复现](packages/v8/README.md)。
 
 ## 选择工具链和 ISA
 
@@ -69,6 +69,24 @@
 ```
 
 归档包沿用配方的压缩格式和镜像，SQLite 使用普通版本号，配方会换算归档编号。Git 包用 `git` 跟随远端默认分支，或用 `git:REF` 指定分支、标签或完整提交。清单记录请求的版本和实际 Git 提交。使用 `--src-dir` 或 `--v8-root` 时由本地源码决定版本。V8 的提交和补丁固定，不支持版本覆盖。
+
+## JavaScript 运行时
+
+`node`、`jsc` 和 `v8` 只接受静态构建。它们与普通 Programs 分开构建，按架构合并到同一 Release 的 `js-<target>.tar.gz`。CI 逐项校验架构、静态链接和产物摘要，并在本机或 QEMU 下运行 JavaScript 和 Intl 测试。安装树按运行时、目标和配方缓存，复用时仍需通过校验。
+
+```bash
+target=riscv64-linux-gnu
+./crossbuild/build.py --only node,jsc --target "$target" --toolchain-dir "./cross-$target" \
+    --install-dir "./js-$target" --strip -j 4
+./crossbuild/build.py --only v8 --target "$target" --install-dir "./js-$target" --strip -j 4
+qemu-riscv64 "./js-$target/usr/bin/node" -p 'process.version'
+qemu-riscv64 "./js-$target/usr/bin/jsc" -e 'print(6*7)'
+qemu-riscv64 "./js-$target/usr/bin/d8" -e 'print(version())'
+```
+
+- [Node.js](packages/node/package.py) 使用 [LTS 源码归档](https://nodejs.org/dist/)，构建 `node` 可执行文件，保留内置 ICU 和 OpenSSL，不打包 npm，关闭需要 Rust 的 Temporal。安装 Ninja 和支持 C++20 的新版本宿主编译器，可通过 `CC_host`、`CXX_host`、`AR_host` 指定。交叉编译时使用本机工具生成快照。
+- [JavaScriptCore](packages/jsc/package.py) 使用 [WebKitGTK 稳定版](https://webkitgtk.org/releases/) 的 JSCOnly 端口，需要 CMake、Ninja、Ruby、Perl、gperf、Bison、Flex 和支持 C++23 的编译器。脚本校验 Debian 目标 ICU 开发包后用 `dpkg-deb` 解包到工作目录。也可指定 `JSC_ICU_ROOT`，其中须有 `include/unicode` 和 `lib` 或 `lib/<target>` 下的 `libicui18n.a`、`libicuuc.a`、`libicudata.a`。x86_64、AArch64 保留 JIT，RISC-V 和 LoongArch 采用 C++ 解释器，关闭 JIT 和 WebAssembly。
+- [V8](packages/v8/README.md) 单独构建 `d8`，支持 x86_64、aarch64、riscv64。当前固定版本的 Chromium 未提供 LoongArch sysroot。`d8`、`snapshot_blob.bin` 和 `icudtl.dat` 需放在同一目录。
 
 ## 压缩工具及源码来源
 
@@ -133,7 +151,7 @@ qemu-riscv64 crossbuild/out/demo/usr/bin/coremark
 
 未安装时优先收集 `install_files` 中的路径，其次按 `program` 查找，未声明时自动发现。安装时保留安装清单，显式声明程序时仅对这些程序执行目标 ELF 校验。
 
-普通 RISC-V 工具链通过目标编译器的 `__riscv_xlen` 和 `__riscv_vector` 判断位宽和向量支持。程序 ELF 只接受 EXEC 和 DYN。普通 Linux 工具链先试链接 C 程序，随后按探测结果核对 ELF 的 Machine、Class 和字节序。V8 使用专用工具链，直接检查已知 RISC-V 目标。构建后检查目标可执行 ELF 的架构、位宽、动态依赖和显式指定的 RISC-V 浮点 ABI。显式指定无 V 的 RISC-V ISA 时检查 ELF 属性是否混入 V。ELF 属性无法证明每条指令都被目标硬件支持。静态 glibc 程序如果运行时调用 dlopen，插件仍可能要求特定共享库。跨平台部署前需要验证实际工作负载。
+普通 RISC-V 工具链通过目标编译器的 `__riscv_xlen` 和 `__riscv_vector` 判断位宽和向量支持。程序 ELF 只接受 EXEC 和 DYN。普通 Linux 工具链先试链接 C 程序，随后按探测结果核对 ELF 的 Machine、Class 和字节序。V8 使用专用 Clang 和 Chromium sysroot 试链接并检查目标架构。构建后检查目标可执行 ELF 的架构、位宽、动态依赖和显式指定的 RISC-V 浮点 ABI。显式指定无 V 的 RISC-V ISA 时检查 ELF 属性是否混入 V。ELF 属性无法证明每条指令都被目标硬件支持。静态 glibc 程序如果运行时调用 dlopen，插件仍可能要求特定共享库。跨平台部署前需要验证实际工作负载。
 
 使用 `--no-install` 时仍校验配方声明的程序，包括嵌套路径。V8 的清单包含 `d8`、`snapshot_blob.bin` 和 `icudtl.dat`，只对 `d8` 校验 ELF。ChampSim 默认将 `bin/champsim` 安装为 `/usr/bin/champsim`，实际链接方式由上游决定。
 

@@ -1,0 +1,15 @@
+--- a/deps/v8/src/codegen/riscv/macro-assembler-riscv.cc
++++ b/deps/v8/src/codegen/riscv/macro-assembler-riscv.cc
+@@ -7268,7 +7268,11 @@
+   ASM_CODE_COMMENT(this);
+   FloatMinMaxHelper<double>(dst, src1, src2, MaxMinKind::kMin);
+ }
++
++// Maglev calls this specialization from a separate translation unit.
++template void MacroAssembler::FloatMinMaxHelper<double>(
++    FPURegister, FPURegister, FPURegister, MaxMinKind);
+-
++
+ int MacroAssembler::CalculateStackPassedDWords(int num_gp_arguments,
+                                                int num_fp_arguments) {
+   int stack_passed_dwords = 0;
