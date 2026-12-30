@@ -7,7 +7,7 @@ index f11c7e74..df15d209 100644
  }
 
 +declare_args() {
-+  # Only the Linux riscv64 d8 executable uses the static runtime.
++  # Only the Linux d8 executable uses the static runtime.
 +  v8_d8_static = false
 +  v8_d8_static_lib_dir = ""
 +  v8_d8_static_gcc_dir = ""
@@ -22,7 +22,7 @@ index f11c7e74..df15d209 100644
        configs += invoker.configs
 -      if (is_linux || is_chromeos) {
 +      if (v8_d8_static && target_name == "d8" && is_linux &&
-+          current_cpu == "riscv64") {
++          current_cpu == target_cpu) {
 +        assert(v8_d8_static_gcc_dir != "" && v8_d8_static_lib_dir != "")
 +        configs -= [
 +          "//build/config:executable_config",

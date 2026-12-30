@@ -1111,9 +1111,13 @@ def main():
         args.v8_root = args.src_dir
     if args.v8_root and names != ["v8"]:
         parser.error("--v8-root 仅用于单独构建 v8")
-    if "v8" in names and (names != ["v8"] or args.target != "riscv64-linux-gnu"
-                          or args.flags or args.toolchain_dir or args.cc or args.cxx):
-        parser.error("V8 单独构建，固定使用内置 Clang、riscv64-linux-gnu 和默认 ISA")
+    if "v8" in names:
+        if names != ["v8"] or args.flags or args.cc or args.cxx:
+            parser.error("V8 单独构建，使用内置 Clang 和默认 ISA，请用 --target 或 --toolchain 选择平台")
+        if args.native and sys.platform.startswith("linux"):
+            args.target = os.uname().machine + "-linux-gnu"
+        if args.target not in ("x86_64-linux-gnu", "aarch64-linux-gnu", "riscv64-linux-gnu"):
+            parser.error("V8 支持 Linux x86_64、aarch64 和 riscv64")
     # 在创建目录和预检工具链之前，统一确定各包的链接方式。预取无需链接。
     try:
         plan = []
@@ -1185,7 +1189,8 @@ def run_plan(parser, engines, plan, manifest):
     try:
         for engine in engines.values():
             if any(pkg.name == "v8" for pkg, _ in plan):
-                engine.options = {"variant": engine.args.variant}
+                engine.options = {"variant": engine.args.variant, "toolchain": engine.args.toolchain,
+                                  "toolchain_dir": engine.args.toolchain_dir}
             else:
                 toolchain.prepare(engine)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:

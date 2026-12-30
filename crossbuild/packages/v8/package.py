@@ -1,4 +1,4 @@
-"""只为 Linux riscv64 构建 d8，宿主工具不继承交叉编译环境。"""
+"""为 Linux riscv64、AArch64 和 x86-64 构建 d8，宿主工具不继承交叉编译环境。"""
 import hashlib
 import json
 import os
@@ -6,9 +6,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sources
+import toolchain
 
 HERE = Path(__file__).resolve().parent
-PATCH = HERE / "v8-riscv64-static.patch"
+PATCH = HERE / "v8-static.patch"
 DEPOT = "f16280dcfa3b87960a46ddd57f019f0f6a66c683"
 TOOLS_URL = "https://chromium.googlesource.com/chromium/tools/depot_tools.git"
 
@@ -20,7 +21,7 @@ def recipe(PackageDef):
                       git_url="https://chromium.googlesource.com/v8/v8.git",
                       git_ref="cd8e6b4aaf8c25483dcc0e1163062c6e538f6d2e",
                       build_system="custom", custom_builder="build_v8",
-                      supports_shared=False, description="静态 RISC-V d8")
+                      supports_shared=False, description="静态 Linux d8（RISC-V / AArch64 / x86-64）")
 
 
 def host_env(root):
@@ -87,14 +88,68 @@ def source(engine, pkg):
     return src, ""
 
 
+# GN CPU、Chromium sysroot 架构、独立构建目录。
+TARGETS = {
+    "x86_64-linux-gnu": ("x64", "amd64", "x64-static"),
+    "aarch64-linux-gnu": ("arm64", "arm64", "arm64-static"),
+    "riscv64-linux-gnu": ("riscv64", "riscv64", "rv64-static"),
+}
+
+
+def runtime_gcc(target, env, provider):
+    if provider:
+        return provider
+    # 优先使用发行版提供的配套静态库。GCC 仅用于定位运行库。
+    gcc = shutil.which(target + "-gcc", path=os.defpath) or shutil.which(target + "-gcc", path=env["PATH"])
+    if not gcc and target == os.uname().machine + "-linux-gnu":
+        gcc = shutil.which("gcc", path=env["PATH"])
+    if not gcc:
+        raise ValueError(f"找不到 {target}-gcc，无法定位目标静态运行库")
+
+    return gcc
+
+
+def gn_args(target, env, gcc):
+    cpu = TARGETS[target][0]
+    template = (HERE / "args.gn.in").read_text()
+
+    def library_dir(name):
+        path = subprocess.check_output([gcc, "-print-file-name=" + name], env=env, text=True).strip()
+        if not Path(path).is_absolute() or not Path(path).is_file():
+            raise ValueError(f"{gcc} 找不到静态库 {name}")
+        return str(Path(path).resolve().parent)
+
+    gcc_dir = library_dir("libgcc.a")
+    lib_dir = library_dir("libc.a")
+    for file in (Path(gcc_dir) / "libgcc_eh.a", Path(lib_dir) / "crt1.o"):
+        if not file.is_file():
+            raise ValueError(f"缺少 {target} 静态链接文件: {file}")
+    symbols = env.get("V8_SYMBOL_LEVEL", "2")
+    if symbols not in ("0", "1", "2"):
+        raise ValueError("V8_SYMBOL_LEVEL 必须为 0、1 或 2")
+    args = template.format(cpu=cpu, symbols=symbols, gcc_dir=json.dumps(gcc_dir), lib_dir=json.dumps(lib_dir))
+    return args, gcc_dir, lib_dir
+
+
 def build(engine, pkg, src, work, dest, result):
     env = host_env(src.parent)
+    root = engine.args.toolchain_dir
+    provider = str(Path(root).resolve() / "bin" / (engine.target + "-gcc")) if root else None
+    gcc = runtime_gcc(engine.target, env, provider)
+    actual = subprocess.check_output([gcc, "-dumpmachine"], env=env, text=True).strip()
+    if actual != engine.target:
+        raise ValueError(f"静态运行库目标 {actual} 与 {engine.target} 不符")
+    version = subprocess.check_output([gcc, "-dumpfullversion"], env=env, text=True).strip()
+    args, gcc_dir, lib_dir = gn_args(engine.target, env, gcc)
     (src / "out").mkdir(exist_ok=True)
-    out = sources.build_area(src / "out", "rv64-static", pkg.git_ref, engine.args.rebuild,
-                             default="rv64-static")
+    _, arch, name = TARGETS[engine.target]
+    if provider or env.get("V8_SYMBOL_LEVEL", "2") != "2":
+        name += "-" + sources.key(args, version)
+    roots = json.loads((src / "build/linux/sysroot_scripts/sysroots.json").read_text())
+    sysroot = next(v["SysrootDir"] for k, v in roots.items() if k.endswith("_" + arch))
+    out = sources.build_area(src / "out", name, pkg.git_ref, engine.args.rebuild, default=name)
     relative = str(out.relative_to(src))
     out.mkdir(parents=True, exist_ok=True)
-    args = (HERE / "args.gn").read_text()
     config = out / "args.gn"
     if config.exists() and config.read_text() != args:
         raise ValueError(f"已有配置不匹配: {config}")
@@ -103,18 +158,31 @@ def build(engine, pkg, src, work, dest, result):
     llvm = src / "third_party/llvm-build/Release+Asserts/bin"
     engine.reader = str(llvm / "llvm-readelf")
     engine.env["STRIP"] = str(llvm / "llvm-strip")
-    result.inputs.update(cc=str(llvm / "clang"), cxx=str(llvm / "clang++"),
+    engine.recorder.note(f"[编译器] {llvm / 'clang++'} + LLD")
+    engine.recorder.note(f"[静态运行库] {gcc} (GCC {version}) {gcc_dir} {lib_dir}")
+    result.inputs.update(runtime_gcc=gcc, runtime_gcc_version=version, runtime_lib_dir=lib_dir,
+                         runtime_gcc_dir=gcc_dir, cc=str(llvm / "clang"), cxx=str(llvm / "clang++"),
                          compiler=subprocess.check_output([llvm / "clang", "--version"], text=True).splitlines()[0],
-                         sysroot=str(src / "build/linux/debian_trixie_riscv64-sysroot"),
+                         sysroot=str(src / "build/linux" / sysroot),
                          depot_tools=DEPOT, gn=args, patch_sha256=hashlib.sha256(PATCH.read_bytes()).hexdigest())
     result.build_dir = str(out)
     engine.recorder.gn(out, relative, args)
     for stage, cmd in [
-        ("sysroot", ["python3", "build/linux/sysroot_scripts/install-sysroot.py", "--arch=riscv64"]),
+        ("sysroot", ["python3", "build/linux/sysroot_scripts/install-sysroot.py", f"--arch={arch}"]),
         ("configure", ["buildtools/linux64/gn", "gen", relative, "--fail-on-unused-args"]),
         ("build", ["third_party/ninja/ninja", "-C", relative, "-j", str(engine.jobs), "d8"]),
     ]:
         engine.run(cmd, cwd=src, env=env, log_file=engine.log_dir / f"v8_{stage}.log").check_returncode()
+        if stage == "sysroot":
+            # 使用实际 Clang、Chromium 头文件和目标静态库试链接，提前发现不兼容组合。
+            probe = work / "probe"
+            subprocess.run([llvm / "clang++", "--target=" + engine.target,
+                            "--sysroot=" + result.inputs["sysroot"], "-fuse-ld=lld", "-static",
+                            "--gcc-install-dir=" + gcc_dir, "-B" + lib_dir, "-L" + lib_dir,
+                            "-nostdlib++", "-x", "c++", "-", "-o", probe, "-ldl", "-lpthread", "-lrt"],
+                           input="#include <stdio.h>\nint main() { return puts(\"ok\") < 0; }\n",
+                           env=env, text=True, check=True)
+            toolchain.inspect_elf(probe, engine.target, True, reader=engine.reader)
     bindir = dest / "usr/bin" if engine.install else work
     bindir.mkdir(parents=True, exist_ok=True)
     engine.recorder.command(["mkdir", "-p", bindir], env=env)

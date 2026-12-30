@@ -132,10 +132,41 @@ class CrossBuildTest(unittest.TestCase):
         self.cli("--only", "v8", "--shared", success=False)
 
     def test_v8(self):
-        self.assertIn("build_v8", self.cli("--only", "v8"))
-        args = (ROOT / "packages/v8/args.gn").read_text()
-        self.assertIn("v8_d8_static = true", args)
-        self.assertNotIn("riscv_use_rvv", args)
+        self.assertIn("riscv64-linux-gnu", self.cli("--only", "v8"))
+        module = runpy.run_path(str(ROOT / "packages/v8/package.py"))
+        with patch("shutil.which", side_effect=AssertionError("显式工具链不应回退到系统 GCC")):
+            self.assertEqual(module["runtime_gcc"]("riscv64-linux-gnu", {}, "/sdk/bin/alias-gcc"),
+                             "/sdk/bin/alias-gcc")
+        self.cli("--only", "v8", "--target", "i686-linux-gnu", success=False)
+        self.assertIn("riscv64-linux-gnu", self.cli("--only", "v8", "--toolchain", "riscv64-gcc16"))
+        self.cli("--only", "v8", "--toolchain", "riscv64-gcc16-musl", success=False)
+        if sys.platform.startswith("linux") and os.uname().machine + "-linux-gnu" in module["TARGETS"]:
+            native = self.cli("--only", "v8", "--native")
+            self.assertIn(os.uname().machine + "-linux-gnu", native)
+        with tempfile.TemporaryDirectory() as tmp:
+            for filename in ("libgcc.a", "libgcc_eh.a", "libc.a", "crt1.o"):
+                (Path(tmp) / filename).touch()
+            for arch, cpu in (("x86_64", "x64"), ("aarch64", "arm64"), ("riscv64", "riscv64")):
+                target = arch + "-linux-gnu"
+                self.assertIn("build_v8", self.cli("--only", "v8", "--target", target))
+                def locate(cmd, **kwargs):
+                    return str(Path(tmp) / cmd[1].split("=")[1])
+                with patch("subprocess.check_output", locate):
+                    args, _, _ = module["gn_args"](target, os.environ, "gcc")
+                self.assertIn(f'target_cpu = "{cpu}"', args.splitlines())
+                self.assertIn(f'v8_target_cpu = "{cpu}"', args.splitlines())
+                self.assertIn("v8_d8_static = true", args)
+                self.assertNotIn("riscv_use_rvv", args)
+
+    def test_javascript_packages(self):
+        self.assertTrue({"node", "jsc", "v8"}.isdisjoint(build.release_set()))
+        for pkg in ("node", "jsc", "v8"):
+            self.assertEqual(build.PACKAGES[pkg].default_linkage, "static")
+            self.cli("--only", pkg, "--shared", success=False)
+        for target in ("x86_64", "aarch64", "riscv64", "loongarch64"):
+            self.cli("--only", "node,jsc", "--target", target + "-linux-gnu")
+        self.cli("--only", "v8", "--target", "loongarch64-linux-gnu", success=False)
+        self.cli("--only", "v8,node", success=False)
 
     def test_v8_cache_guards(self):
         module = runpy.run_path(str(ROOT / "packages/v8/package.py"))
@@ -382,6 +413,13 @@ class CrossBuildTest(unittest.TestCase):
             src = Path(tmp) / "src"
             script = src / "Tools/Scripts/build-jsc"
             script.parent.mkdir(parents=True)
+            # 用独立脚本配方覆盖嵌套路径场景，不依赖 WebKit 的实际构建系统。
+            recipe = Path(tmp) / "recipe.json"
+            recipe.write_text(json.dumps({"packages": [{
+                "name": "nested", "version": "1", "build_system": "script",
+                "build_script": ["Tools/Scripts/build-jsc"],
+                "install_files": {"build_static/bin/jsc": "/usr/bin/jsc"},
+            }]}))
             for command, message in [("gcc -static -x c -o build_static/bin/jsc - <<EOF\n"
                                       "int main(void){return 0;}\nEOF\ncp /bin/true helper", None),
                                      ("gcc -c -x c /dev/null -o build_static/bin/jsc && "
@@ -390,7 +428,7 @@ class CrossBuildTest(unittest.TestCase):
                                      ("true", "缺少声明产物")]:
                 script.write_text("#!/bin/sh\nmkdir -p build_static/bin\n" + command + "\n")
                 script.chmod(0o755)
-                result = subprocess.run([ROOT / "build.py", "--native", "--only", "jsc",
+                result = subprocess.run([ROOT / "build.py", "--native", "--only", "nested", "--recipes", recipe,
                                          "--src-dir", src, "--no-install", "--static",
                                          "--work-dir", Path(tmp) / "work"],
                                         capture_output=True, text=True)
