@@ -13,6 +13,7 @@ def recipe(PackageDef):
         link_args_auto=False,
         static_args=["--enable-static", "--extra-ldflags=-static"],
         shared_args=["--enable-shared"],
+        supports_static_libs=True,
         static_link_exe=False,  # 已由 --extra-ldflags 处理, 无需重复注入
     )
 

@@ -68,7 +68,7 @@ mkdir -p "$RUN/build" "$RUN/install" "$RUN/tools"
                 self.note(f"[{key}] {script.splitlines()[-1]}")
         if pkg.build_system in ("autotools", "make"):
             self.write('cp -RL "$SRC/." "$RUN/build/"')
-        elif pkg.build_system == "script" or pkg.custom_builder == "build_champsim":
+        elif pkg.needs_source_copy:
             self.write('cp -RL "$SRC" "$RUN/build/source"')
 
     def gn(self, out, relative, args):

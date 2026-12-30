@@ -1,0 +1,20 @@
+def recipe(PackageDef):
+    return PackageDef(
+        name="fio",
+        version="master",
+        description="灵活的 I/O 压测工具",
+        git_url="https://github.com/axboe/fio.git",
+        build_system="autotools",
+        pkg_type="executable",
+        # fio 手写 configure: 不认 --host, 交叉靠 --cc=<triple>-gcc;
+        # 静态链接靠它自己的 --build-static, 无需再注入 -static LDFLAGS
+        host_arg="",
+        cc_arg="--cc={cc}",
+        link_args_auto=False,
+        static_args=["--build-static"],
+        static_link_exe=False,
+        supports_shared=False,
+        # 交叉环境下这两个依赖基本不可能满足
+        configure_args=["--disable-tcmalloc", "--disable-rdma"],
+        release_default=True,
+    )

@@ -118,11 +118,11 @@ bash -x "$logs/reproduce.sh"
 
 ## 增加软件包
 
-为普通包新增 `packages/<名称>/package.py`，用 `recipe(PackageDef)` 返回定义。可选的 `configure(pkg, args)` 调整特定包参数。复杂包可额外实现 `source(engine, pkg)` 和 `build(engine, pkg, src, work, dest, result)`。这些 Python 文件在启动时加载，只使用可信代码。选用原有后端时可参考以下配方和手动命令。
+所有内置配方均位于 [`packages/`](packages/)。新增包时创建 `packages/<名称>/package.py`，用 `recipe(PackageDef)` 返回与目录同名的包定义。可选的 `configure(pkg, args)` 调整特定包参数。复杂包可额外实现 `source(engine, pkg)` 和 `build(engine, pkg, src, work, dest, result)`。这些 Python 文件在启动时加载，只使用可信代码。选用原有后端时可参考以下配方和手动命令。
 
 - [CoreMark](packages/coremark/README.md) 使用 Make。
 - [x264](packages/x264/README.md) 使用手写 configure。
 - [x265](packages/x265/README.md) 使用 CMake。
 - [V8](packages/v8/README.md) 使用 gclient、GN 和 Ninja。
 
-旧发布集沿用 `--release --static --strip`，安装树和清单可由 CI 显式指定。离线回归测试执行 `python3 -B crossbuild/test_build.py`。
+标记 `release_default=True` 的包加入发布集。CI 使用 `--release --static --strip`，显式指定安装树和清单。离线回归测试执行 `python3 -B crossbuild/test_build.py`。

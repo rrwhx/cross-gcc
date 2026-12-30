@@ -14,6 +14,7 @@ crossbuild/build.py — 跨平台构建系统
 """
 
 import argparse
+from copy import deepcopy
 from contextlib import ExitStack
 import fcntl
 import json
@@ -82,6 +83,7 @@ class PackageDef:
     # 静态/动态支持
     supports_static: bool = True
     supports_shared: bool = True
+    supports_static_libs: bool = False
     # 类型
     program: str = ""  # 安装后必须提供的目标程序
     pkg_type: str = "library"     # library | executable | framework
@@ -133,6 +135,7 @@ class PackageDef:
     install_files: dict = field(default_factory=dict)
     # 自定义构建函数名 (注册到 CUSTOM_BUILDERS)
     custom_builder: str = ""
+    copy_source: bool = False  # 自定义构建需要在源码副本中运行
     # build_system="script" 用: 项目自带的构建包装脚本 (在源码根执行)
     # 例: WebKit 的 ["Tools/Scripts/build-jsc", "--jsc-only"]
     # 不走 configure/make, 所以 static_args/shared_args 追加到它后面
@@ -144,11 +147,17 @@ class PackageDef:
     release_default: bool = False
 
     @property
+    def needs_source_copy(self):
+        return self.build_system == "script" or self.copy_source
+
+    @property
     def default_linkage(self) -> str:
         return "static" if self.supports_static else "shared"
 
     def resolve_linkage(self, requested) -> str:
         mode = requested or self.default_linkage
+        if mode == "static-libs" and not self.supports_static_libs:
+            raise ValueError(f"{self.name}: 不支持 --static-libs")
         if mode == "shared" and not self.supports_shared:
             raise ValueError(f"{self.name}: 不支持动态构建")
         if mode != "shared" and not self.supports_static:
@@ -230,324 +239,6 @@ def load_recipes(path: Path):
             sys.exit(1)
         register(PackageDef(**entry))
         info(f"已加载包定义: {entry['name']} (来自 {path})")
-
-
-# ======================== 库 ========================
-
-register(PackageDef(
-    name="zlib",
-    version="1.3.2",
-    description="通用压缩库",
-    archive_ext="tar.xz",
-    build_system="autotools",
-    pkg_type="library",
-    # zlib 为手写 configure: 遇到不认识的选项会直接报错退出,
-    # 既不认 --host 也不认 --enable-static/--disable-shared; 交叉靠 CC 与 CHOST
-    host_arg="",
-    link_args_auto=False,
-    static_args=["--static"],
-    release_default=True,
-))
-
-register(PackageDef(
-    name="zlib-ng",
-    version="2.3.3",
-    description="zlib 高性能替代 (SIMD 优化)",
-    archive_ext="tar.gz",
-    build_system="cmake",
-    cmake_args=["-DZLIB_COMPAT=OFF", "-DZLIB_ENABLE_TESTS=OFF"],
-    pkg_type="library",
-    release_default=True,
-))
-
-register(PackageDef(
-    name="lz4",
-    version="1.10.0",
-    description="极快无损压缩 (库 + CLI)",
-    archive_ext="tar.gz",
-    build_system="make",
-    pkg_type="library",
-    # 同时产出 liblz4.a 与 lz4 CLI, CLI 必须静态否则进不了 initramfs
-    static_link_exe=True,
-    release_default=True,
-))
-
-register(PackageDef(
-    name="zstd",
-    version="1.5.7",
-    description="Zstandard 压缩 (库 + CLI)",
-    archive_ext="tar.gz",
-    # 上游 Makefile 不识别 BUILD_SHARED=no；CMake 提供明确的共享库开关。
-    build_system="cmake",
-    source_subdir="build/cmake",
-    cmake_args=["-DZSTD_BUILD_TESTS=OFF"],
-    static_args=["-DZSTD_BUILD_SHARED=OFF"],
-    pkg_type="library",
-    # 同时产出 libzstd.a 与 zstd CLI
-    static_link_exe=True,
-    release_default=True,
-))
-
-register(PackageDef(
-    name="snappy",
-    version="1.2.2",
-    description="Google 快速压缩",
-    archive_ext="tar.gz",
-    build_system="cmake",
-    cmake_args=["-DSNAPPY_BUILD_TESTS=OFF", "-DSNAPPY_BUILD_BENCHMARKS=OFF"],
-    pkg_type="library",
-    release_default=True,
-))
-
-register(PackageDef(
-    name="jemalloc",
-    version="5.3.1",
-    description="高性能内存分配器",
-    archive_ext="tar.bz2",
-    build_system="autotools",
-    configure_args=["EXTRA_CXXFLAGS=-include stdexcept"],
-    pkg_type="library",
-))
-
-# ======================== 可执行程序 ========================
-
-register(PackageDef(
-    name="mbw",
-    version="2.0",
-    description="内存带宽测试",
-    archive_ext="tar.gz",
-    build_system="make",
-    pkg_type="executable",
-    make_args=["mbw", "CFLAGS=-O2"],
-    has_install_target=False,
-    install_files={"mbw": "/usr/bin/mbw"},
-    release_default=True,
-))
-
-register(PackageDef(
-    name="sqlite3",
-    version="3.55.0",
-    description="SQLite 数据库 (库 + CLI)",
-    archive_ext="tar.gz",
-    archive_stem="sqlite-autoconf-3550000",
-    build_system="autotools",
-    pkg_type="executable",
-    # 静态 CLI 由 SQLite 自身控制，不依赖目标环境的行编辑库和动态扩展。
-    static_args=["--static-cli-shell", "--disable-readline", "--disable-load-extension"],
-    static_link_exe=False,
-    release_default=True,
-))
-
-
-register(PackageDef(
-    name="fio",
-    version="master",
-    description="灵活的 I/O 压测工具",
-    git_url="https://github.com/axboe/fio.git",
-    build_system="autotools",
-    pkg_type="executable",
-    # fio 手写 configure: 不认 --host, 交叉靠 --cc=<triple>-gcc;
-    # 静态链接靠它自己的 --build-static, 无需再注入 -static LDFLAGS
-    host_arg="",
-    cc_arg="--cc={cc}",
-    link_args_auto=False,
-    static_args=["--build-static"],
-    static_link_exe=False,
-    supports_shared=False,
-    # 交叉环境下这两个依赖基本不可能满足
-    configure_args=["--disable-tcmalloc", "--disable-rdma"],
-    release_default=True,
-))
-
-register(PackageDef(
-    name="strace",
-    version="7.3",
-    description="系统调用跟踪",
-    archive_ext="tar.xz",
-    pkg_type="executable",
-    build_system="autotools",
-    # 只解码目标本身的 ABI，避免交叉编译时检测其他位宽的运行库。
-    configure_args=["--enable-mpers=no", "--without-libunwind", "--without-libdw", "--without-libselinux"],
-    link_args_auto=False,
-    static_env={"LDFLAGS": "-static -pthread"},
-    supports_shared=False,
-    release_default=True,
-))
-
-register(PackageDef(
-    name="stress-ng",
-    version="0.22.02",
-    description="系统压力测试",
-    archive_ext="tar.gz",
-    pkg_type="executable",
-    build_system="make",
-    link_args_auto=False,
-    static_args=["STATIC=1"],
-    make_args=["stress-ng"],
-    has_install_target=False,
-    install_files={"stress-ng": "/usr/bin/stress-ng"},
-    supports_shared=False,
-    release_default=True,
-))
-
-register(PackageDef(
-    name="memtester",
-    version="4.7.1",
-    description="内存读写校验",
-    archive_ext="tar.gz",
-    pkg_type="executable",
-    build_system="custom",
-    custom_builder="build_memtester",
-    install_files={"memtester": "/usr/bin/memtester"},
-    supports_shared=False,
-    release_default=True,
-))
-
-register(PackageDef(
-    name="iperf3",
-    version="3.22.1",
-    description="网络吞吐量测试",
-    archive_ext="tar.gz",
-    archive_stem="iperf-{ver}",
-    pkg_type="executable",
-    build_system="autotools",
-    configure_args=["--without-openssl", "--without-sctp"],
-    # QEMU User 11.0 将 TCP_CONGESTION 字符串按整数返回，导致 -J 输出损坏。
-    # 3.22.1 的 TCP_USER_TIMEOUT 分支也依赖前一选项声明的 saved_errno。
-    static_args=["--enable-static-bin", "iperf3_cv_header_tcp_congestion=no",
-                 "iperf3_cv_header_tcp_user_timeout=no"],
-    static_link_exe=False,
-    supports_shared=False,
-    release_default=True,
-))
-
-register(PackageDef(
-    name="file",
-    version="master",
-    description="file(1) 文件类型识别 (libmagic)",
-    git_url="https://github.com/file/file.git",
-    build_system="autotools",
-    pkg_type="executable",
-    # 仓库只有 configure.ac, 需先 autoreconf -fi 生成 configure
-    autoreconf=True,
-    link_args_auto=False,
-    static_args=["--disable-shared", "--enable-static"],
-    shared_args=["--enable-shared"],
-    # 链接由 libtool 代理, 它会吞掉 LDFLAGS=-static, 所以不走通用注入;
-    # 改为构建后用 libtool 自己的 -all-static 重链 (经 AM_LDFLAGS 传入,
-    # Makefile.am 未定义 AM_LDFLAGS, 命令行覆盖无副作用)
-    static_link_exe=False,
-    post_build_steps=[{"dir": "src", "target": "file", "static_only": True,
-                       "rm_first": True, "args": ["AM_LDFLAGS=-all-static"]}],
-))
-
-register(PackageDef(
-    name="openblas",
-    version="develop",
-    description="OpenBLAS 线性代数库 (含 benchmark)",
-    git_url="https://github.com/OpenMathLib/OpenBLAS.git",
-    build_system="make",
-    pkg_type="library",
-    # make 没有统一的"只建静态库"变量名: lz4 用 BUILD_SHARED=no,
-    # OpenBLAS 用 NO_SHARED=1。不关掉则它仍会去链 .so, 而 LDFLAGS=-static
-    # 会使共享库链接报 crtbeginT.o 重定位错误 (实测确认)
-    link_args_auto=False,
-    static_args=["NO_SHARED=1"],
-    # 主库构建不需 -static; benchmark 的静态链接由下面的 CFLAGS 负责
-    static_link_exe=False,
-    # 主库建好后再进 benchmark/ 编 goto 目标。
-    # 注: goto 是 make 目标名, 不是文件名 —— 它会产出 172 个 *.goto 基准程序
-    # 不硬编码 LIBNAME: 它含检测到的 CPU 微架构与版本号
-    # (如 libopenblas_nehalemp-r0.3.19.dev.a), 写死会在其他架构/版本下失效;
-    # benchmark/Makefile 会从 ../Makefile.conf 读到正确的 LIBNAME。
-    # 同理不带 -m32 (那是 32 位 x86 专用, 与交叉目标无关)
-    post_build_steps=[{"dir": "benchmark", "target": "goto",
-                       "args": ["CFLAGS=-static"]}],
-    # make install 只装库与头文件, benchmark 不在其中;
-    # 挑几个典型的进安装树 (全收 172 个会把发布包撑得太大)
-    install_files={
-        "benchmark/dgemm.goto": "/usr/bin/openblas-bench-dgemm",
-        "benchmark/sgemm.goto": "/usr/bin/openblas-bench-sgemm",
-        "benchmark/daxpy.goto": "/usr/bin/openblas-bench-daxpy",
-    },
-))
-
-register(PackageDef(
-    name="node",
-    version="main",
-    description="Node.js 运行时 (全静态)",
-    git_url="https://github.com/nodejs/node.git",
-    build_system="autotools",
-    pkg_type="executable",
-    # node 的 configure 是 Python 脚本, 不认 --host/--enable-static
-    host_arg="",
-    link_args_auto=False,
-    # --fully-static: node 自己的全静态开关
-    # --openssl-no-asm: 静态链接下绕开 OpenSSL 汇编导致的链接问题
-    static_args=["--fully-static", "--openssl-no-asm"],
-    static_link_exe=False,  # 已由 --fully-static 处理
-    supports_shared=False,
-))
-
-register(PackageDef(
-    name="jsc",
-    version="main",
-    description="JavaScriptCore (WebKit JSCOnly 端口)",
-    git_url="https://github.com/WebKit/WebKit.git",
-    build_system="script",
-    pkg_type="framework",
-    # WebKit 不走 configure/cmake 直调, 而是由自带脚本代理整个流程
-    build_script=["Tools/Scripts/build-jsc", "--jsc-only",
-                  "--build-dir=build_static"],
-    static_args=["--cmakeargs=-DENABLE_STATIC_JSC=ON"],
-    supports_shared=False,
-    static_link_exe=False,  # 链接由 build-jsc/cmake 接管
-    # build-jsc 无 install 目标, 产物靠声明式挑出
-    has_install_target=False,
-    install_files={"build_static/bin/jsc": "/usr/bin/jsc"},
-))
-
-# ======================== 复杂框架 ========================
-
-register(PackageDef(
-    name="champsim",
-    version="master",
-    description="ChampSim 缓存模拟器",
-    git_url="https://github.com/ChampSim/ChampSim.git",
-    git_recursive=True,
-    build_system="custom",
-    custom_builder="build_champsim",
-    install_files={"bin/champsim": "/usr/bin/champsim"},
-    supports_static=False,
-    supports_shared=True,
-    pkg_type="framework",
-))
-
-register(PackageDef(
-    name="sparta",
-    version="map_v2",
-    description="MAP/Sparta 建模框架",
-    git_url="https://github.com/sparcians/map.git",
-    git_ref="map_v2",
-    git_recursive=True,
-    build_system="cmake",
-    source_subdir="sparta",
-    cmake_args=["-DCMAKE_BUILD_TYPE=Release"],
-    pkg_type="framework",
-    dependencies=[],  # system deps: libhdf5-dev libsqlite3-dev ...
-))
-
-register(PackageDef(
-    name="riscv-perf-model",
-    version="master",
-    description="RISC-V 性能模型 (基于 Sparta)",
-    git_url="https://github.com/riscv-software-src/riscv-perf-model.git",
-    git_recursive=True,
-    build_system="cmake",
-    cmake_args=["-DCMAKE_BUILD_TYPE=Release"],
-    dependencies=["sparta"],
-    pkg_type="framework",
-))
 
 
 # ============================================================================
@@ -809,7 +500,7 @@ class BuildEngine:
             else:
                 build_dir = Path(tempfile.mkdtemp(prefix=pkg.name + "-", dir=self.build_base))
             output_root = build_dir
-            if pkg.build_system == "script" or pkg.custom_builder == "build_champsim":
+            if pkg.needs_source_copy:
                 # 这些上游脚本写入源码树，只在任务副本中执行。
                 src_path = shutil.copytree(src_path, build_dir / "source")
                 output_root = src_path
@@ -883,9 +574,6 @@ class BuildEngine:
         """将包级 static_env/shared_env 合入环境 (跨 configure/build/install 生效)"""
         extra = dict(pkg.env_extra)
         extra.update(pkg.static_env if self.static else pkg.shared_env)
-        if not self.native and self.target and pkg.name == "zlib":
-            # 不声明 CHOST 时，zlib 会按构建主机的 uname 选择链接参数。
-            extra["CHOST"] = self.target
         return dict(self.env, **{k: str(v) for k, v in extra.items()}) if extra else self.env
 
     def _render(self, tmpl: str, pkg: PackageDef) -> list:
@@ -1062,9 +750,6 @@ class BuildEngine:
         assigns = [f"CC={self.env['CC']}", f"CXX={self.env['CXX']}",
                    f"AR={self.env.get('AR', 'ar')}",
                    f"PREFIX={pkg.install_prefix}"]
-        if not self.native and "-linux-" in self.target and pkg.name == "lz4":
-            # 上游 Makefile 默认用主机 uname 决定 .so/.dylib 及链接选项。
-            assigns.append("TARGET_OS=Linux")
         if pkg.link_args_auto and self.static:
             assigns.append("BUILD_SHARED=no")
         assigns += pkg.static_args if self.static else pkg.shared_args
@@ -1163,78 +848,18 @@ class BuildEngine:
 
 
 # ============================================================================
-# 自定义构建函数
-# ============================================================================
-
-CUSTOM_BUILDERS: dict = {}
-
-
-def custom_builder(name):
-    def decorator(fn):
-        CUSTOM_BUILDERS[name] = fn
-        return fn
-    return decorator
-
-
-@custom_builder("build_memtester")
-def _build_memtester(engine: BuildEngine, pkg, src_path, build_dir, inst_dir, result):
-    # 上游从 conf-cc 和 conf-ld 读取命令，安装目标不支持 DESTDIR。
-    # 沿用上游编译选项，直接在独立构建目录生成目标程序。
-    cmd = [engine.env["CC"], "-O2", "-DPOSIX", "-D_POSIX_C_SOURCE=200809L",
-           "-D_FILE_OFFSET_BITS=64", "-DTEST_NARROW_WRITES", "-static",
-           str(src_path / "memtester.c"), str(src_path / "tests.c"), "-o", "memtester"]
-    r = engine.run(cmd, cwd=build_dir, env=engine.env, log_file=engine.log_dir / "memtester_build.log")
-    if r.returncode != 0:
-        raise RuntimeError("memtester 编译失败")
-    if engine.install:
-        artifacts.install_declared(engine, pkg, build_dir, inst_dir)
-
-
-@custom_builder("build_champsim")
-def _build_champsim(engine: BuildEngine, pkg, src_path, build_dir, inst_dir, result):
-    """ChampSim: vcpkg + config.sh + make"""
-    # 初始化 vcpkg
-    vcpkg_sh = src_path / "vcpkg" / "bootstrap-vcpkg.sh"
-    if vcpkg_sh.exists():
-        step("初始化 vcpkg")
-        r = engine.run(["bash", str(vcpkg_sh)], cwd=src_path)
-        if r.returncode != 0:
-            raise RuntimeError("vcpkg bootstrap 失败")
-        r = engine.run([str(src_path / "vcpkg" / "vcpkg"), "install"], cwd=src_path)
-        if r.returncode != 0:
-            raise RuntimeError("vcpkg install 失败")
-
-    # 配置
-    config_json = src_path / "champsim_config.json"
-    if not config_json.exists():
-        config_json = src_path / "config.json"
-    if config_json.exists():
-        step("ChampSim 配置")
-        r = engine.run(["./config.sh", str(config_json)], cwd=src_path, env=engine.env,
-                    log_file=engine.log_dir / f"{pkg.name}_config.log")
-        if r.returncode != 0:
-            raise RuntimeError("ChampSim config.sh 失败")
-
-    make_cmd = ["make", f"-j{engine.jobs}"]
-    r = engine.run(make_cmd, cwd=src_path, env=engine.env,
-                log_file=engine.log_dir / f"{pkg.name}_build.log")
-    if r.returncode != 0:
-        raise RuntimeError("ChampSim make 失败")
-    if engine.install:
-        artifacts.install_declared(engine, pkg, src_path, inst_dir)
-
-
-
-# ============================================================================
-# 依赖解析
+# 配方加载与依赖解析
 # ============================================================================
 
 # 仅加载仓库内可信的 Python 配方。
+CUSTOM_BUILDERS = {}
 SOURCES = {}
 CONFIGURE = {}
 for path in sorted((ROOT / "packages").glob("*/package.py")):
     module = runpy.run_path(str(path))
     definition = module["recipe"](PackageDef)
+    if definition.name != path.parent.name:
+        raise ValueError(f"{path}: 包名与目录名不一致")
     register(definition)
     if "configure" in module:
         CONFIGURE[definition.name] = module["configure"]
@@ -1242,6 +867,14 @@ for path in sorted((ROOT / "packages").glob("*/package.py")):
         SOURCES[definition.name] = module["source"]
     if "build" in module:
         CUSTOM_BUILDERS[definition.custom_builder] = module["build"]
+
+
+def configured_package(name, args):
+    """配方钩子只修改本次构建的参数，不改变注册表中的默认值。"""
+    pkg = deepcopy(PACKAGES[name])
+    if name in CONFIGURE:
+        CONFIGURE[name](pkg, args)
+    return pkg
 
 
 def release_set() -> list[str]:
@@ -1424,7 +1057,7 @@ def main():
     if not names:
         parser.error("未选中任何包，请检查 --only 和 --skip")
 
-    # 依赖解析
+    # 配方加载与依赖解析
     names = resolve_build_order(names)
     skipped_dependencies = skip_names.intersection(names)
     if skipped_dependencies:
@@ -1438,8 +1071,6 @@ def main():
         parser.error("--src-dir 仅用于单个包，不能与 --v8-root 组合")
     if args.src_dir and names == ["v8"]:
         args.v8_root = args.src_dir
-    if args.linkage == "static-libs" and set(names) - {"x264", "x265"}:
-        parser.error("--static-libs 当前仅支持 x264 和 x265")
     if args.v8_root and names != ["v8"]:
         parser.error("--v8-root 仅用于单独构建 v8")
     if "v8" in names and (names != ["v8"] or args.target != "riscv64-linux-gnu"
@@ -1523,10 +1154,7 @@ def run_plan(parser, engines, plan, manifest):
     results = []
     for name, link in plan.items():
         engine = engines[link]
-        pkg = PACKAGES[name]
-        if name in CONFIGURE:
-            CONFIGURE[name](pkg, engine.args)
-        results.append(engine.build_package(pkg))
+        results.append(engine.build_package(configured_package(name, engine.args)))
 
     print_summary(results)
     save_manifest(results, manifest)

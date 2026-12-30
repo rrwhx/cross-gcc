@@ -9,6 +9,7 @@ def recipe(PackageDef):
         source_subdir="source",
         static_args=["-DENABLE_SHARED=OFF", "-DSTATIC_LINK_CRT=ON"],
         supports_shared=True,
+        supports_static_libs=True,
         pkg_type="executable", program="x265",
     )
 
