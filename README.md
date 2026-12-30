@@ -583,6 +583,8 @@ qemu-img info disk.qcow2
 手动运行和自动构建统一使用 `--release` 发布完整默认集。按需构建部分包可在本地使用 `--only`。
 包内 `manifests/<target>.json` 记录构建清单，`manifests/toolchain.txt` 记录工具链信息。
 
+同一 Release 的 **`js-<target>.tar.gz`** 收录单独构建和验证的静态 JavaScript 运行时。x86_64、aarch64、riscv64 包含 `node`、`jsc` 和 `d8`，loongarch64 包含 `node` 和 `jsc`。i686 仅发布常规程序包。请保留 `d8` 同目录下的 `snapshot_blob.bin` 和 `icudtl.dat`。构建方式及功能差异见 [JavaScript 运行时](crossbuild/README.md#javascript-运行时)。
+
 - `7zip`（`7zz`）和 `lzbench` 可单独构建，详见[压缩工具及源码来源](crossbuild/README.md#压缩工具及源码来源)。
 - `bzip2`、`strace`、`stress-ng`、`memtester` 和 `iperf3` 仅支持 `--static`。`strace` 只解码目标原生 ABI。
 - `iperf3` 关闭 OpenSSL 和 SCTP 支持。为避免 QEMU User 下的拥塞算法字段损坏 JSON 输出，

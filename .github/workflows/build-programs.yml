@@ -10,6 +10,7 @@ on:
       - 'download.sh'
       - 'mirrors.sh'
       - '.github/scripts/prepare-toolchain.sh'
+      - '.github/scripts/build-js-runtime.sh'
       - '.github/actions/rolling-release/**'
       - '.github/workflows/build-programs.yml'
   pull_request:
@@ -136,8 +137,64 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-js:
+    # 大型运行时按架构、引擎独立编译，复用已通过测试的安装树。
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [riscv64-linux-gnu, aarch64-linux-gnu, x86_64-linux-gnu, loongarch64-linux-gnu]
+        runtime: [v8, node, jsc]
+        exclude:
+          # 该版本的 Chromium 未提供 LoongArch sysroot。
+          - target: loongarch64-linux-gnu
+            runtime: v8
+    env:
+      TARGET: ${{ matrix.target }}
+      RUNTIME: ${{ matrix.runtime }}
+      JS_JOBS: ${{ matrix.runtime == 'jsc' && '2' || '4' }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Reuse verified runtime
+        id: runtime-cache
+        uses: actions/cache@v5
+        with:
+          path: js-stage
+          key: js-${{ matrix.target }}-${{ matrix.runtime }}-${{ hashFiles(format('crossbuild/packages/{0}/**', matrix.runtime), 'crossbuild/*.py', '.github/scripts/build-js-runtime.sh', 'versions.env') }}
+
+      - name: Install build dependencies
+        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        run: |
+          deps=(build-essential python3 ninja-build cmake pkg-config ruby gperf bison flex perl patch)
+          if [[ "$RUNTIME" == v8 && "$TARGET" != x86_64-linux-gnu ]]; then
+            deps+=("gcc-$TARGET")
+            case "$TARGET" in
+              riscv64-*) deps+=(libc6-dev-riscv64-cross) ;;
+              aarch64-*) deps+=(libc6-dev-arm64-cross) ;;
+            esac
+          fi
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "${deps[@]}"
+
+      - name: Prepare cross toolchain
+        if: matrix.runtime != 'v8' && steps.runtime-cache.outputs.cache-hit != 'true'
+        run: bash .github/scripts/prepare-toolchain.sh "$TARGET"
+
+      - name: Build and run static JavaScript runtime
+        env:
+          JS_CACHE_HIT: ${{ steps.runtime-cache.outputs.cache-hit }}
+        run: bash .github/scripts/build-js-runtime.sh "$TARGET" "$RUNTIME"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: part-${{ matrix.runtime }}-${{ matrix.target }}.tar.gz
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
   release:
-    needs: build-programs
+    needs: [build-programs, build-js]
     runs-on: ubuntu-22.04
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
@@ -156,6 +213,27 @@ jobs:
           path: release/
           merge-multiple: true
 
+      - name: Download JavaScript runtimes
+        uses: actions/download-artifact@v8
+        with:
+          pattern: 'part-*.tar.gz'
+          path: parts/
+          merge-multiple: true
+
+      - name: Package JavaScript runtimes by target
+        run: |
+          for target in {riscv64,aarch64,x86_64,loongarch64}-linux-gnu; do
+            root="js-$target"
+            mkdir -p "$root"
+            runtimes=(node jsc)
+            if [[ "$target" != loongarch64-linux-gnu ]]; then runtimes+=(v8); fi
+            for runtime in "${runtimes[@]}"; do
+              tar -xzf "parts/part-$runtime-$target.tar.gz" -C "$root"
+              jq -er '.packages[0] | "\(.package) \(.version)"' "$root/manifests/$runtime.json"
+            done > "$root/VERSIONS.txt"
+            tar -czf "release/$root.tar.gz" "$root"
+          done
+
       - name: Prepare release files
         run: |
           cd release
@@ -169,6 +247,11 @@ jobs:
               echo
               echo "[$target]"
               tar -xOzf "$package.tar.gz" "$package/manifests/toolchain.txt"
+            done
+            for archive in js-*.tar.gz; do
+              echo
+              echo "[${archive%.tar.gz}]"
+              tar -xOzf "$archive" "${archive%.tar.gz}/VERSIONS.txt"
             done
           } > VERSIONS.txt
 
@@ -197,8 +280,12 @@ jobs:
             | 文件 | 说明 |
             |------|------|
             | `programs-<target>.tar.gz` | 目标三元组对应的安装树和构建清单 |
+            | `js-<target>.tar.gz` | 同一架构的静态 JavaScript 运行时、版本和构建清单 |
             | `SHA256SUMS.txt` | 所有文件的 SHA256 校验和 |
             | `VERSIONS.txt` | 构建时间、链接方式及各架构的工具链版本 |
+
+            ### JavaScript 运行时
+            独立的 JS 包提供 `node` 和 `jsc`。x86_64、aarch64、riscv64 还包含 V8 的 `d8`，请将 `icudtl.dat` 和 `snapshot_blob.bin` 保留在 `d8` 旁边。i686 仅发布常规程序包。
 
             ### 包内布局 (保留安装后的目录层次)
             ```
