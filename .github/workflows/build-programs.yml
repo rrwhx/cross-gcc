@@ -11,6 +11,7 @@ on:
       - 'mirrors.sh'
       - '.github/scripts/prepare-toolchain.sh'
       - '.github/scripts/build-js-runtime.sh'
+      - '.github/scripts/build-python-runtime.sh'
       - '.github/actions/rolling-release/**'
       - '.github/workflows/build-programs.yml'
   pull_request:
@@ -137,6 +138,33 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-python:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [riscv64-linux-gnu, aarch64-linux-gnu, i686-linux-gnu, x86_64-linux-gnu, loongarch64-linux-gnu]
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install build and test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake python3 perl pkg-config curl file xz-utils qemu-user
+      - name: Prepare cross toolchain
+        run: bash .github/scripts/prepare-toolchain.sh "$TARGET"
+      - name: Build and test static CPython
+        run: bash .github/scripts/build-python-runtime.sh "$TARGET"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: python-${{ matrix.target }}.tar.gz
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
   build-js:
     # 大型运行时按架构、引擎独立编译，复用已通过测试的安装树。
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
@@ -194,7 +222,7 @@ jobs:
           retention-days: 7
 
   release:
-    needs: [build-programs, build-js]
+    needs: [build-programs, build-js, build-python]
     runs-on: ubuntu-22.04
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
@@ -209,7 +237,7 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
-          pattern: 'programs-{riscv64,aarch64,i686,x86_64,loongarch64}-linux-gnu.tar.gz'
+          pattern: '{programs,python}-{riscv64,aarch64,i686,x86_64,loongarch64}-linux-gnu.tar.gz'
           path: release/
           merge-multiple: true
 
@@ -247,6 +275,8 @@ jobs:
               echo
               echo "[$target]"
               tar -xOzf "$package.tar.gz" "$package/manifests/toolchain.txt"
+              echo "[python-$target]"
+              tar -xOzf "python-$target.tar.gz" "python-$target/VERSIONS.txt"
             done
             for archive in js-*.tar.gz; do
               echo
@@ -281,11 +311,15 @@ jobs:
             |------|------|
             | `programs-<target>.tar.gz` | 目标三元组对应的安装树和构建清单 |
             | `js-<target>.tar.gz` | 同一架构的静态 JavaScript 运行时、版本和构建清单 |
+            | `python-<target>.tar.gz` | 静态 CPython、标准库、模块自检脚本和构建清单 |
             | `SHA256SUMS.txt` | 所有文件的 SHA256 校验和 |
             | `VERSIONS.txt` | 构建时间、链接方式及各架构的工具链版本 |
 
+            ### Python 运行时
+            五个架构均提供独立的 Python 包。解压后在包目录执行 `usr/bin/python3 -I check.py`。保留 `usr/lib/` 中的标准库。包中不含 pip、Tk 或 CA 证书。
+
             ### JavaScript 运行时
-            独立的 JS 包提供 `node` 和 `jsc`。x86_64、aarch64、riscv64 还包含 V8 的 `d8`，请将 `icudtl.dat` 和 `snapshot_blob.bin` 保留在 `d8` 旁边。i686 仅发布常规程序包。
+            独立的 JS 包提供 `node` 和 `jsc`。x86_64、aarch64、riscv64 还包含 V8 的 `d8`，请将 `icudtl.dat` 和 `snapshot_blob.bin` 保留在 `d8` 旁边。LoongArch64 的 Node.js 默认启用 `--jitless`。i686 不发布 JS 包。
 
             ### 包内布局 (保留安装后的目录层次)
             ```

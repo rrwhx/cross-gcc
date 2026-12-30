@@ -70,6 +70,20 @@
 
 归档包沿用配方的压缩格式和镜像，SQLite 使用普通版本号，配方会换算归档编号。Git 包用 `git` 跟随远端默认分支，或用 `git:REF` 指定分支、标签或完整提交。清单记录请求的版本和实际 Git 提交。使用 `--src-dir` 或 `--v8-root` 时由本地源码决定版本。V8 的提交和补丁固定，不支持版本覆盖。
 
+## Python 运行时
+
+[CPython 配方](packages/python/package.py) 选用 [python.org 的稳定源码包](https://www.python.org/downloads/source/)。需要 Linux、C/C++ 工具链、Make、CMake、Perl 和带 zlib 的宿主 Python。配方会从同一份源码先构建宿主解释器，再生成目标解释器所需的冻结模块。用 `CC_host` 指定宿主 C 编译器。
+
+```bash
+./crossbuild/build.py --only python --target riscv64-linux-gnu \
+    --toolchain-dir ./cross-riscv64-linux-gnu --install-dir ./python-rv --strip -j 4
+qemu-riscv64 ./python-rv/usr/bin/python3 -I crossbuild/packages/python/check.py
+```
+
+构建会自动加入 zlib、bzip2、XZ、Zstd、SQLite、[libffi](https://github.com/libffi/libffi/releases/latest) 和 [OpenSSL LTS](https://openssl-library.org/source/)。`MODULE_BUILDTYPE=static` 将可用的 C 扩展内建到解释器。CI 对五个架构独立验证并发布 `python-<target>.tar.gz`，其中包含 `usr/bin/python3`、`usr/lib/pythonXY.zip`、`check.py`、版本和构建清单。请保留整个 `usr/` 布局，解压后可在包目录运行 `usr/bin/python3 -I check.py`。
+
+这个运行包不含 pip、Tk、测试套件、开发用头文件或 CA 证书。使用 HTTPS 时需要目标系统提供可信 CA。外部二进制扩展可能需要动态链接器和相应的目标库。
+
 ## JavaScript 运行时
 
 `node`、`jsc` 和 `v8` 只接受静态构建。它们与普通 Programs 分开构建，按架构合并到同一 Release 的 `js-<target>.tar.gz`。CI 逐项校验架构、静态链接和产物摘要，并在本机或 QEMU 下运行 JavaScript 和 Intl 测试。安装树按运行时、目标和配方缓存，复用时仍需通过校验。
@@ -84,7 +98,7 @@ qemu-riscv64 "./js-$target/usr/bin/jsc" -e 'print(6*7)'
 qemu-riscv64 "./js-$target/usr/bin/d8" -e 'print(version())'
 ```
 
-- [Node.js](packages/node/package.py) 使用 [LTS 源码归档](https://nodejs.org/dist/)，构建 `node` 可执行文件，保留内置 ICU 和 OpenSSL，不打包 npm，关闭需要 Rust 的 Temporal。安装 Ninja 和支持 C++20 的新版本宿主编译器，可通过 `CC_host`、`CXX_host`、`AR_host` 指定。交叉编译时使用本机工具生成快照。
+- [Node.js](packages/node/package.py) 使用 [LTS 源码归档](https://nodejs.org/dist/)，构建 `node` 可执行文件，保留内置 ICU 和 OpenSSL，不打包 npm，关闭需要 Rust 的 Temporal。LoongArch64 默认启用 `--jitless`，避免 QEMU User 下的 JIT 崩溃。安装 Ninja 和支持 C++20 的新版本宿主编译器，可通过 `CC_host`、`CXX_host`、`AR_host` 指定。交叉编译时使用本机工具生成快照。
 - [JavaScriptCore](packages/jsc/package.py) 使用 [WebKitGTK 稳定版](https://webkitgtk.org/releases/) 的 JSCOnly 端口，需要 CMake、Ninja、Ruby、Perl、gperf、Bison、Flex 和支持 C++23 的编译器。脚本校验 Debian 目标 ICU 开发包后用 `dpkg-deb` 解包到工作目录。也可指定 `JSC_ICU_ROOT`，其中须有 `include/unicode` 和 `lib` 或 `lib/<target>` 下的 `libicui18n.a`、`libicuuc.a`、`libicudata.a`。x86_64、AArch64 保留 JIT，RISC-V 和 LoongArch 采用 C++ 解释器，关闭 JIT 和 WebAssembly。
 - [V8](packages/v8/README.md) 单独构建 `d8`，支持 x86_64、aarch64、riscv64。当前固定版本的 Chromium 未提供 LoongArch sysroot。`d8`、`snapshot_blob.bin` 和 `icudtl.dat` 需放在同一目录。
 
