@@ -70,6 +70,32 @@
 
 归档包沿用配方的压缩格式和镜像，SQLite 使用普通版本号，配方会换算归档编号。Git 包用 `git` 跟随远端默认分支，或用 `git:REF` 指定分支、标签或完整提交。清单记录请求的版本和实际 Git 提交。使用 `--src-dir` 或 `--v8-root` 时由本地源码决定版本。V8 的提交和补丁固定，不支持版本覆盖。
 
+## 压缩工具及源码来源
+
+前六个包随 `--release` 构建。7-Zip 和 lzbench 可按需选用。
+
+| 配方 | 主要产物 | 上游稳定版查询 | 源码归档或 Git 标签格式 |
+| --- | --- | --- | --- |
+| [gzip](packages/gzip/package.py) | `gzip` | [GNU 发布目录](https://ftp.gnu.org/gnu/gzip/) | `gzip-{ver}.tar.xz` |
+| [bzip2](packages/bzip2/package.py) | `bzip2`、`bzip2recover`、`libbz2.a` | [Sourceware](https://sourceware.org/bzip2/downloads.html) | `bzip2-{ver}.tar.gz` |
+| [xz](packages/xz/package.py) | `xz`、`liblzma.a` | [XZ Utils 发布页](https://github.com/tukaani-project/xz/releases/latest) | `v{ver}` 发布附件 `xz-{ver}.tar.xz` |
+| [libdeflate](packages/libdeflate/package.py) | `libdeflate-gzip`、`libdeflate-gunzip`、`libdeflate.a` | [ebiggers/libdeflate](https://github.com/ebiggers/libdeflate/releases/latest) | `v{ver}` |
+| [brotli](packages/brotli/package.py) | `brotli`、编码、解码及公共库 | [google/brotli](https://github.com/google/brotli/releases/latest) | `v{ver}` |
+| [pigz](packages/pigz/package.py) | `pigz`、`unpigz` | [pigz 官方下载页](https://zlib.net/pigz/) | `pigz-{ver}.tar.gz` |
+| [7zip](packages/7zip/package.py) | `7zz` | [ip7z/7zip](https://github.com/ip7z/7zip/releases/latest) | `{ver}`（保留小版本前导零） |
+| [lzbench](packages/lzbench/package.py) | `lzbench` | [inikep/lzbench](https://github.com/inikep/lzbench/releases/latest) | `v{ver}` |
+
+升级时核对上游稳定版，修改配方里的 `version`。下载地址由 [mirrors.sh](../mirrors.sh) 拼接。可以先用 `--version` 和 `--fetch` 验证新版归档。
+
+```bash
+./crossbuild/build.py --only gzip,bzip2,xz,libdeflate,brotli,pigz --strip
+./crossbuild/build.py --native --only 7zip,lzbench --install-dir ./bench
+./bench/usr/bin/7zz b -mmt1
+./bench/usr/bin/lzbench -t0,0 -i1,1 -elz4/zstd,1 README.md
+```
+
+pigz 自动构建并链接同一目标的 zlib，可用 `--version zlib=版本号` 覆盖。官方 7-Zip 的独立命令为 `7zz`，部分发行版的 `7z` 来自 p7zip。lzbench 使用上游随附的 C/C++ 编解码器，关闭对宿主 Cargo 和 Zig 的自动探测。
+
 ## 下载一次，多次编译
 
 以下命令可以按顺序运行。先准备源码，再切换工具链。预取阶段无需安装目标编译器，仍需网络和软件包自身的下载工具。

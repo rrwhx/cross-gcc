@@ -233,6 +233,37 @@ class CrossBuildTest(unittest.TestCase):
             for name in ("coremark", "mbw", "fio", "strace", "stress-ng", "iperf3", "sqlite3"):
                 self.assertIn(name, text)
 
+    def test_compression_recipes(self):
+        tools = {"gzip", "bzip2", "xz", "libdeflate", "brotli", "pigz"}
+        self.assertTrue(tools.issubset(build.release_set()))
+        self.assertTrue({"7zip", "lzbench"}.isdisjoint(build.release_set()))
+        self.assertEqual(build.resolve_build_order(["pigz", "zlib"]), ["zlib", "pigz"])
+        self.cli("--only", "pigz", "--skip", "zlib", success=False)
+        for name in tools | {"7zip", "lzbench"}:
+            pkg = build.PACKAGES[name]
+            self.assertEqual(pkg.default_linkage, "static")
+            self.assertIn(pkg.version, pkg.archive_name)
+            self.assertIn(pkg.version, pkg.archive_source(dict(os.environ, CN="0", MIRROR="")))
+
+    def test_hardlink_digest_after_strip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "bin"
+            folder.mkdir()
+            program = folder / "libdeflate-gzip"
+            alias = folder / "libdeflate-gunzip"
+            program.write_bytes(b"\x7fELFdebug")
+            program.chmod(0o755)
+            os.link(program, alias)
+
+            def strip(cmd, env):
+                Path(cmd[-1]).write_bytes(b"\x7fELF")
+                return SimpleNamespace(returncode=0)
+
+            engine = SimpleNamespace(install=True, args=SimpleNamespace(strip=True), env={}, run=strip)
+            entries = artifacts._record(engine, {program, alias}, {program})
+            self.assertEqual([e["size"] for e in entries], [4, 4])
+            self.assertEqual(entries[0]["sha256"], entries[1]["sha256"])
+
     def test_source_options(self):
         self.cli("--only", "x264,x265", "--src-dir", ".", success=False)
         self.cli("--only", "x264", "--rebuild", "--fetch", success=False)

@@ -44,10 +44,11 @@ def install_declared(engine, pkg, build_dir, inst_dir):
         dest = inst_dir / dest_abs.lstrip("/")
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dest)
-        dest.chmod(0o755)
+        mode = 0o755 if dest.parent.name in ("bin", "sbin") else 0o644
+        dest.chmod(mode)
         if engine.recorder:
             engine.recorder.command(["mkdir", "-p", dest.parent], env=engine.env)
-            engine.recorder.command(["install", "-m755", src, dest], env=engine.env)
+            engine.recorder.command(["install", f"-m{mode:o}", src, dest], env=engine.env)
 
 
 def _installed_paths(build_dir, inst_dir, pre):
@@ -106,16 +107,18 @@ def collect(engine, pkg, build_dir, inst_dir, pre):
 
 
 def _record(engine, paths, selected):
-    entries = []
-    for p in sorted(paths):
-        if p.is_symlink() or not p.is_file():
-            continue
-        # 在计算清单大小和哈希前处理本包安装的 ELF 程序，跳过脚本、库和链接。
-        if (p in selected and engine.install and engine.args.strip and p.parent.name in ("bin", "sbin")
-                and os.access(p, os.X_OK) and _is_elf(p)):
+    files = [p for p in sorted(paths) if not p.is_symlink() and p.is_file()]
+    # 两个命令可能共用同一 inode。先完成全部 strip，再记录包括硬链接在内的摘要。
+    if engine.install and engine.args.strip:
+        for p in files:
+            if (p not in selected or p.parent.name not in ("bin", "sbin")
+                    or not os.access(p, os.X_OK) or not _is_elf(p)):
+                continue
             cmd = [engine.env.get("STRIP", "strip"), str(p)]
             if engine.run(cmd, env=engine.env).returncode != 0:
                 raise RuntimeError(f"strip 失败: {p}")
+    entries = []
+    for p in files:
         try:
             checksum = hashlib.sha256()
             with p.open("rb") as stream:

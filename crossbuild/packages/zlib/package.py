@@ -16,6 +16,9 @@ def recipe(PackageDef):
 
 
 def configure(pkg, args):
+    # 仅构建静态库，避免 --no-install 收集动态链接的上游示例程序。
+    if args.static:
+        pkg.make_args.append("libz.a")
     # 不声明 CHOST 时，zlib 会按构建主机的 uname 选择链接参数。
     if not args.native and args.target:
         pkg.env_extra["CHOST"] = args.target

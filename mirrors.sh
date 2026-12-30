@@ -52,6 +52,28 @@ get_mirrors() {
             # 原地址 https://github.com/madler/zlib/releases/download/v$ver/zlib-$ver.tar.gz 与当前缓存格式不同。
             cn=("$macports/zlib/$file" "$tuna/$gentoo")
             global=("https://github.com/madler/zlib/releases/download/v$ver/$file" "https://distfiles.macports.org/zlib/$file") ;;
+        gzip)
+            cn=("$bfsu/gnu/gzip/$file" "$tuna/gnu/gzip/$file")
+            global=("https://ftp.gnu.org/gnu/gzip/$file" "https://mirrors.kernel.org/gnu/gzip/$file") ;;
+        bzip2|xz|pigz)
+            cn=("$macports/$group/$file" "$tuna/$gentoo")
+            case "$group" in
+                bzip2) global=("https://sourceware.org/pub/bzip2/$file") ;;
+                xz)    global=("https://github.com/tukaani-project/xz/releases/download/v$ver/$file") ;;
+                pigz)  global=("https://zlib.net/pigz/$file") ;;
+            esac
+            global+=("https://distfiles.macports.org/$group/$file") ;;
+        libdeflate|brotli|7zip|lzbench)
+            local project tag="v$ver"
+            case "$group" in
+                libdeflate) project=ebiggers/libdeflate ;;
+                brotli)     project=google/brotli ;;
+                7zip)       project=ip7z/7zip; tag="$ver" ;;
+                lzbench)    project=inikep/lzbench ;;
+            esac
+            cn=("$tuna/$gentoo" "$bfsu/$gentoo")
+            global=("https://github.com/$project/archive/refs/tags/$tag.tar.gz"
+                    "https://codeload.github.com/$project/tar.gz/refs/tags/$tag") ;;
         mbw)
             local debian="debian/pool/main/m/mbw/mbw_${ver}.orig.tar.gz"
             cn=("$bfsu/$debian" "$tuna/$debian")

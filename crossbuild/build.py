@@ -448,7 +448,7 @@ class BuildEngine:
     # 构建后端
     # ------------------------------------------------------------------
 
-    def build_package(self, pkg: PackageDef) -> BuildResult:
+    def build_package(self, pkg: PackageDef, previous) -> BuildResult:
         """构建单个包"""
         t0 = time.time()
         resources = ExitStack()
@@ -465,6 +465,13 @@ class BuildEngine:
         self.recorder = replay.Recorder(self.log_dir, result)
         result.inputs["reproduce"] = str(self.recorder.path)
         try:
+            # 只向配方传递本次成功构建的依赖，避免链接旧安装树中残留的库。
+            self.args.dependency_dirs = {}
+            for name in pkg.dependencies:
+                if name not in previous or not previous[name].success:
+                    raise RuntimeError(f"依赖包未构建成功: {name}")
+                self.args.dependency_dirs[name] = previous[name].build_dir
+            pkg = configured_package(pkg, self.args)
             if pkg.custom_builder and pkg.custom_builder not in CUSTOM_BUILDERS:
                 raise RuntimeError(f"{pkg.name}: 未注册自定义构建函数 '{pkg.custom_builder}'")
             # 获取源码
@@ -1183,11 +1190,12 @@ def run_plan(parser, engines, plan, manifest):
                 toolchain.prepare(engine)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(f"工具链预检失败: {exc}")
-    results = []
+    completed = {}
     for pkg, link in plan:
         engine = engines[link]
-        results.append(engine.build_package(configured_package(pkg, engine.args)))
+        completed[pkg.name] = engine.build_package(pkg, completed)
 
+    results = list(completed.values())
     print_summary(results)
     save_manifest(results, manifest)
     if not results or any(not r.success for r in results):

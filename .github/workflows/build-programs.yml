@@ -53,7 +53,8 @@ jobs:
 
       - name: Verify target architecture and static linking
         run: |
-          for tool in coremark fio mbw strace stress-ng memtester iperf3 lz4 zstd sqlite3; do
+          for tool in coremark fio mbw strace stress-ng memtester iperf3 lz4 zstd sqlite3 \
+                      gzip bzip2 xz libdeflate-gzip brotli pigz; do
             [[ -x "dist/$PACKAGE/usr/bin/$tool" ]] || { echo "::error::缺少 $tool"; exit 1; }
           done
           # 与交叉编译器生成的目标文件对照，避免把宿主机程序打入目标包。
@@ -83,6 +84,21 @@ jobs:
           echo "已检查 $checked 个 ELF 可执行文件"
           [ "$checked" -gt 0 ] || { echo "::error::未找到任何可执行产物, 构建可能异常"; exit 1; }
           exit $fail
+
+      - name: Round-trip compression tools
+        if: matrix.target == 'x86_64-linux-gnu'
+        run: |
+          bin="dist/$PACKAGE/usr/bin"
+          input="$RUNNER_TEMP/compression-input"
+          printf 'crossbuild\0compression\377\n' > "$input"
+          for tool in gzip bzip2 xz libdeflate-gzip brotli pigz; do
+            echo "Testing $tool"
+            "$bin/$tool" -c < "$input" > "$input.$tool"
+            "$bin/$tool" -dc < "$input.$tool" | cmp - "$input"
+          done
+          "$bin/libdeflate-gunzip" -c < "$input.gzip" | cmp - "$input"
+          "$bin/unpigz" -c < "$input.libdeflate-gzip" | cmp - "$input"
+          "$bin/gzip" -dc < "$input.pigz" | cmp - "$input"
 
       - name: Smoke test default static linking and package version override
         if: matrix.target == 'x86_64-linux-gnu'
@@ -170,7 +186,9 @@ jobs:
             - 基准和压力测试：`coremark`、`fio`、`mbw`、`stress-ng`、`memtester`
             - 系统调用跟踪：`strace`（目标原生 ABI）
             - 网络吞吐量测试：`iperf3`（不含 OpenSSL、SCTP、`-C` 和 `--snd-timeout`）
-            - 命令行程序及静态库：`lz4`、`zstd`、`sqlite3`
+            - 压缩工具：`gzip`、`bzip2`、`xz`、`libdeflate-gzip`、`brotli`、`pigz`、`lz4`、`zstd`
+            - 压缩库及头文件：`libbz2`、`liblzma`、`libdeflate`、Brotli、`lz4`、`zstd`
+            - 数据库工具及静态库：`sqlite3`
             - 静态库及头文件：`zlib`、`zlib-ng`、`snappy`
 
             手动运行与自动构建均发布完整默认集。各架构使用的 `latest-toolchain` 版本见 `VERSIONS.txt`。
