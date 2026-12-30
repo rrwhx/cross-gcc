@@ -13,7 +13,7 @@
 ```bash
 set -e
 target=riscv64-linux-gnu
-export PATH="$HOME/cross-gcc/gcc_153-glibc_243/cross-$target/bin:$PATH"
+export PATH="$HOME/cross-gcc/cross-$target/bin:$PATH"
 export CC="$target-gcc" CXX="$target-g++" AR="$target-ar" RANLIB="$target-ranlib"
 export CFLAGS="-march=rv64gc -mabi=lp64d -O3 -g" CXXFLAGS="-march=rv64gc -mabi=lp64d -O3 -g"
 git init x264

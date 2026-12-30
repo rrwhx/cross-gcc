@@ -9,6 +9,7 @@
 ./crossbuild/build.py --only coremark --dry-run
 ./crossbuild/build.py --only coremark,x264,x265 --profile rv64gc -j 32
 ./crossbuild/build.py --only coremark --toolchain riscv64-clang22 --profile rv64gc
+./crossbuild/build.py --only coremark --toolchain riscv64-clang23 --profile rv64gc
 ./crossbuild/build.py --only coremark --toolchain riscv64-gcc16-musl --profile rv64gc
 ./crossbuild/build.py --only coremark --toolchain aarch64-gcc15
 ./crossbuild/build.py --only coremark --toolchain riscv64-gcc16 --profile rv64gcv
@@ -34,11 +35,13 @@
 ```
 
 工具链命名采用 `<架构>-<编译器><主版本>[-<libc>]`，默认省略 glibc。小版本升级时只更新 JSON 中的安装路径。
-[toolchains](configs/toolchains) 中的 JSON 只描述目标三元组、GCC 工具链根目录和可选 LLVM 路径。相对路径从仓库根解析。LLVM 使用所选 GCC 的头文件、sysroot 和运行库。命名配置引用已安装的工具链，不自动安装。也可直接指定路径。
+[toolchains](configs/toolchains) 中的 JSON 指定目标三元组、GCC 工具链根目录和可选的 LLVM 路径。相对路径从仓库根解析，默认与 [构建预设](../run-build-presets.sh) 对齐。LLVM 使用所选 GCC 的头文件、sysroot 和运行库。
+
+命名配置引用已安装的工具链。仅当主目录缺失时，才会采用配置中的 `fallback_root` 或 `fallback_llvm`，并在构建前提示实际路径。也可以直接指定 GCC 工具链目录。
 
 ```bash
 ./crossbuild/build.py --only coremark --target riscv64-linux-gnu \
-    --toolchain-dir ./gcc_153-glibc_243/cross-riscv64-linux-gnu \
+    --toolchain-dir ./cross-riscv64-linux-gnu \
     --march rv64gc --mabi lp64d --static
 ```
 

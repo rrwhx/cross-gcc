@@ -1,0 +1,7 @@
+{
+  "target": "riscv64-linux-gnu",
+  "root": "gcc_162-glibc_244/cross-riscv64-linux-gnu",
+  "fallback_root": "gcc_162-glibc_243/cross-riscv64-linux-gnu",
+  "llvm": "llvm_2318/install-llvm-riscv64",
+  "fallback_llvm": "llvm_2315/install-llvm-riscv64"
+}

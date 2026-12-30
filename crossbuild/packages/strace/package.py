@@ -1,7 +1,7 @@
 def recipe(PackageDef):
     return PackageDef(
         name="strace",
-        version="7.3",
+        version="7.4",
         description="系统调用跟踪",
         archive_ext="tar.xz",
         pkg_type="executable",

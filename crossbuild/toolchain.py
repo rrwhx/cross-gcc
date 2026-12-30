@@ -7,6 +7,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
@@ -41,16 +42,31 @@ def probe_riscv(env, target):
     return {"xlen": int(width), "vector": "__riscv_vector" in macros}
 
 
+def preset_path(config, key, quiet=False):
+    """只在主目录缺失时使用显式配置的旧安装，避免掩盖安装不完整的问题。"""
+    path = config[key]
+    fallback = config.get("fallback_" + key)
+    if fallback and not (ROOT.parent / path).exists() and (ROOT.parent / fallback).is_dir():
+        if not quiet:
+            print(f"[WARN] 未找到 {path}，使用旧工具链目录 {ROOT.parent / fallback}", file=sys.stderr)
+        return fallback
+    return path
+
+
 def resolve(a):
-    t = config("toolchains", a.toolchain, ("target", "root", "llvm"))
+    t = config("toolchains", a.toolchain, ("target", "root", "llvm", "fallback_root", "fallback_llvm"))
     p = config("profiles", a.profile, ("march", "mabi", "optimization", "debug", "linkage"))
     if a.native and (a.target or t or a.toolchain_dir):
         raise ValueError("--native 与交叉工具链冲突")
+    a.llvm = None
     if a.toolchain:
         if a.toolchain_dir or a.cc or a.cxx or (a.target and a.target != t["target"]):
             raise ValueError("命名工具链与手动参数冲突")
         a.target = t["target"]
-        a.toolchain_dir = str((ROOT.parent / t["root"]).resolve())
+        quiet = a.list or a.fetch
+        a.toolchain_dir = str((ROOT.parent / preset_path(t, "root", quiet)).resolve())
+        if "llvm" in t:
+            a.llvm = preset_path(t, "llvm", quiet)
     if not a.native and not a.target:
         raise ValueError("缺少目标三元组")
     if a.target and not re.fullmatch(r"[a-zA-Z0-9][\w.+-]*", a.target):
@@ -73,7 +89,6 @@ def resolve(a):
         a.flags.append("-" + p["optimization"])
     if "debug" in p:
         a.flags.append("-g" if p["debug"] else "-g0")
-    a.llvm = t.get("llvm")
     if a.march and a.march.startswith("rv") and not a.target.startswith("riscv"):
         raise ValueError("RISC-V ISA 和目标架构不匹配")
 

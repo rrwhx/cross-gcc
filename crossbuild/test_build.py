@@ -109,6 +109,19 @@ class CrossBuildTest(unittest.TestCase):
         self.assertIn("-march=rv64gcv", override)
         self.assertIn("static-libs", self.cli("--only", "x264,x265", "--static-libs"))
 
+    def test_toolchain_paths(self):
+        cfg = json.loads((ROOT / "configs/toolchains/riscv64-clang23.json").read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "crossbuild"
+            with patch.object(toolchain, "ROOT", root):
+                for key in ("root", "llvm"):
+                    fallback = cfg["fallback_" + key]
+                    self.assertEqual(toolchain.preset_path(cfg, key, quiet=True), cfg[key])
+                    (root.parent / fallback).mkdir(parents=True)
+                    self.assertEqual(toolchain.preset_path(cfg, key, quiet=True), fallback)
+                    (root.parent / cfg[key]).mkdir(parents=True)
+                    self.assertEqual(toolchain.preset_path(cfg, key, quiet=True), cfg[key])
+
     def test_invalid_options(self):
         for options in [("--static", "--shared"), ("--toolchain", "missing"),
                         ("--profile", "rv64gc", "--toolchain", "aarch64-gcc15"),
