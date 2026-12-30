@@ -130,8 +130,8 @@ run_build "$SCRIPT_DIR/build-toolchain-gcc-batch.sh" "$@" -a aarch64,loongarch64
 
 
 # LLVM 配方：原生与交叉工具链。
-run_llvm_build "$SCRIPT_DIR/build-native-llvm.sh" "$@" --llvm-ver git:llvmorg-23.1.5 --work-dir "$WORK_DIR/native_llvm_2315"
-run_llvm_build "$SCRIPT_DIR/build-toolchain-llvm-batch.sh" "$@" -a aarch64,loongarch64,riscv64,x86_64 --toolchain-dir "$WORK_DIR/gcc_162-glibc_244/cross-{ARCH}-linux-gnu" --llvm-ver git:llvmorg-23.1.5 --work-dir "$WORK_DIR/llvm_2315"
+run_llvm_build "$SCRIPT_DIR/build-native-llvm.sh" "$@" --llvm-ver git:llvmorg-23.1.8 --work-dir "$WORK_DIR/native_llvm_2318"
+run_llvm_build "$SCRIPT_DIR/build-toolchain-llvm-batch.sh" "$@" -a aarch64,loongarch64,riscv64,x86_64 --toolchain-dir "$WORK_DIR/gcc_162-glibc_244/cross-{ARCH}-linux-gnu" --llvm-ver git:llvmorg-23.1.8 --work-dir "$WORK_DIR/llvm_2318"
 run_llvm_build "$SCRIPT_DIR/build-toolchain-llvm-batch.sh" "$@" -a aarch64,loongarch64,riscv64,x86_64 --toolchain-dir "$WORK_DIR/gcc_162-glibc_244/cross-{ARCH}-linux-gnu" --llvm-ver git:llvmorg-22.1.8 --work-dir "$WORK_DIR/llvm_2218"
 run_llvm_build "$SCRIPT_DIR/build-toolchain-llvm-batch.sh" "$@" -a aarch64,loongarch64,riscv64,x86_64 --toolchain-dir "$WORK_DIR/gcc_162-glibc_244/cross-{ARCH}-linux-gnu" --llvm-ver git --work-dir "$WORK_DIR/llvm_dev"
 

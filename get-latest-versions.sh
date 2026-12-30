@@ -105,12 +105,10 @@ get_linux_version() {
     page=$(fetch_page "$KERNEL_API") || return 1
     printf '%s\n' "$page" | python3 -c '
 import json, re, sys
-for release in json.load(sys.stdin)["releases"]:
-    version = release["version"]
-    if release["moniker"] in ("stable", "longterm") and re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version):
-        print(version)
-        sys.exit(0)
-sys.exit(1)
+version = json.load(sys.stdin)["latest_stable"]["version"]
+if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", version):
+    sys.exit(1)
+print(version)
 ' 2>/dev/null
 }
 
