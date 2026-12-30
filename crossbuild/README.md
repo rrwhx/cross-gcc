@@ -55,6 +55,18 @@
 | `--native` | 使用宿主编译器 |
 | `--dry-run` | 预览包、配置和路径，跳过下载、工具链检查和编译 |
 
+## 指定包版本
+
+用 `--version 包名=版本` 覆盖单个包的默认版本。每个包可指定一次，适用于选中的包及其依赖，也可用于 `--fetch` 和 `--release`。
+
+```bash
+./crossbuild/build.py --only zlib,zstd --version zlib=1.3.1 --version zstd=1.5.6
+./crossbuild/build.py --only fio --version fio=git:fio-3.40
+./crossbuild/build.py --only coremark --version coremark=git
+```
+
+归档包沿用配方的压缩格式和镜像，SQLite 使用普通版本号，配方会换算归档编号。Git 包用 `git` 跟随远端默认分支，或用 `git:REF` 指定分支、标签或完整提交。清单记录请求的版本和实际 Git 提交。使用 `--src-dir` 或 `--v8-root` 时由本地源码决定版本。V8 的提交和补丁固定，不支持版本覆盖。
+
 ## 下载一次，多次编译
 
 以下命令可以按顺序运行。先准备源码，再切换工具链。预取阶段无需安装目标编译器，仍需网络和软件包自身的下载工具。

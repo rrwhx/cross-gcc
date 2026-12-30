@@ -234,6 +234,26 @@ class CrossBuildTest(unittest.TestCase):
             self.assertIn(str(src), output)
             self.assertEqual([f.name for f in src.iterdir()], ["local.txt"])
 
+    def test_version_overrides(self):
+        overrides = build.version_overrides([
+            "zlib=1.3.1", "sqlite3=3.54.1", "iperf3=3.21", "coremark=git", "fio=git:foo/bar"])
+        self.assertEqual(overrides["zlib"].archive_name, "zlib-1.3.1.tar.xz")
+        self.assertEqual(overrides["sqlite3"].archive_name, "sqlite-autoconf-3540100.tar.gz")
+        self.assertEqual(overrides["iperf3"].archive_name, "iperf-3.21.tar.gz")
+        self.assertEqual(overrides["fio"].git_ref, "foo/bar")
+        self.assertEqual(overrides["coremark"].git_ref, "")
+        self.assertTrue(build.PACKAGES["coremark"].git_ref)
+        self.assertTrue(overrides["zlib"].release_default)
+
+    def test_invalid_versions(self):
+        for values in (["zlib"], ["zlib="], ["missing=2"], ["zlib=git"], ["zlib=../1"],
+                       ["fio=3.40"], ["fio=git:"], ["fio=git:bad..ref"], ["v8=git"],
+                       ["sqlite3=123"], ["zlib=1", "zlib=2"]):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                build.version_overrides(values)
+        self.cli("--only", "coremark", "--version", "zlib=1.3.1", success=False)
+        self.cli("--only", "coremark", "--version", "coremark=git", "--src-dir", ".", success=False)
+
     def test_build_area(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

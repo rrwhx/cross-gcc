@@ -198,14 +198,16 @@ class MacOSCompatibility(unittest.TestCase):
                                        no_install=False, jobs=2, work_dir=str(self.work),
                                        install_dir="", toolchain_dir="", cc="", cxx="")
                 engine = build_packages.BuildEngine(args)
-                zlib_env = engine._link_env(build_packages.configured_package("zlib", args))
+                zlib = build_packages.configured_package(build_packages.PACKAGES["zlib"], args)
+                lz4 = build_packages.configured_package(build_packages.PACKAGES["lz4"], args)
+                zlib_env = engine._link_env(zlib)
                 if native:
                     self.assertEqual(zlib_env.get("CHOST"), engine.env.get("CHOST"))
                 else:
                     self.assertEqual(zlib_env["CHOST"], target)
                 with self.subTest(native=native, target=target, static=static, package="lz4"):
                     with patch.object(build_packages, "run_cmd", return_value=SimpleNamespace(returncode=0)) as run:
-                        engine._build_make(build_packages.configured_package("lz4", args), self.src,
+                        engine._build_make(lz4, self.src,
                                            self.work / "lib-build", self.work / "install",
                                            SimpleNamespace(commands=[]))
                     self.assertEqual(run.call_count, 2)

@@ -84,6 +84,29 @@ jobs:
           [ "$checked" -gt 0 ] || { echo "::error::未找到任何可执行产物, 构建可能异常"; exit 1; }
           exit $fail
 
+      - name: Smoke test default static linking and package version override
+        if: matrix.target == 'x86_64-linux-gnu'
+        run: |
+          # 在宿主机上直接运行，额外构建的库不进入发布包。
+          "dist/$PACKAGE/usr/bin/mbw" -n 1 1
+          work="$RUNNER_TEMP/crossbuild-smoke"
+          ./crossbuild/build.py --only zlib,jemalloc --version zlib=1.3.1 \
+            --target "$TARGET" --toolchain-dir "./cross-$TARGET" --work-dir "$work"
+          root="$work/install/usr"
+          cat > "$work/check.c" <<'EOF'
+          #include <jemalloc/jemalloc.h>
+          #include <string.h>
+          #include <zlib.h>
+          int main(void) {
+              const char *version;
+              size_t size = sizeof(version);
+              return mallctl("version", &version, &size, NULL, 0) || strcmp(zlibVersion(), "1.3.1");
+          }
+          EOF
+          "${CROSS_PREFIX}gcc" -static -I"$root/include" "$work/check.c" \
+            "$root/lib/libjemalloc.a" "$root/lib/libz.a" -lm -pthread -ldl -o "$work/check"
+          "$work/check"
+
       - name: Package
         run: |
           tar -czf "$PACKAGE.tar.gz" -C dist "$PACKAGE"

@@ -855,12 +855,15 @@ class BuildEngine:
 CUSTOM_BUILDERS = {}
 SOURCES = {}
 CONFIGURE = {}
+ARCHIVE_STEMS = {}
 for path in sorted((ROOT / "packages").glob("*/package.py")):
     module = runpy.run_path(str(path))
     definition = module["recipe"](PackageDef)
     if definition.name != path.parent.name:
         raise ValueError(f"{path}: 包名与目录名不一致")
     register(definition)
+    if "archive_stem" in module:
+        ARCHIVE_STEMS[definition.name] = module["archive_stem"]
     if "configure" in module:
         CONFIGURE[definition.name] = module["configure"]
     if "source" in module:
@@ -869,11 +872,27 @@ for path in sorted((ROOT / "packages").glob("*/package.py")):
         CUSTOM_BUILDERS[definition.custom_builder] = module["build"]
 
 
-def configured_package(name, args):
+def version_overrides(values):
+    overrides = {}
+    for value in values:
+        name, _, version = value.partition("=")
+        if not name or not version:
+            raise ValueError("--version 需要 包名=版本")
+        if name not in PACKAGES:
+            raise ValueError(f"--version 未知包: {name}")
+        if name in overrides:
+            raise ValueError(f"--version 重复指定: {name}")
+        if name in SOURCES:
+            raise ValueError(f"{name}: 使用专用源码配方，版本与补丁固定，不能用 --version 覆盖")
+        overrides[name] = sources.with_version(PACKAGES[name], version, ARCHIVE_STEMS.get(name))
+    return overrides
+
+
+def configured_package(definition, args):
     """配方钩子只修改本次构建的参数，不改变注册表中的默认值。"""
-    pkg = deepcopy(PACKAGES[name])
-    if name in CONFIGURE:
-        CONFIGURE[name](pkg, args)
+    pkg = deepcopy(definition)
+    if pkg.name in CONFIGURE:
+        CONFIGURE[pkg.name](pkg, args)
     return pkg
 
 
@@ -980,6 +999,8 @@ def main():
     parser.add_argument("--manifest", default="", help="输出构建清单 JSON 路径")
     parser.add_argument("--recipes", action="append", default=[],
                         help="加载额外的包定义 JSON (配置式扩展, 可多次指定)")
+    parser.add_argument("--version", action="append", default=[], metavar="PKG=VER",
+                        help="覆盖单个包的归档版本或 git[:REF]，可重复指定不同包")
     selection.add_argument("--all", action="store_true", help="构建所有库类型的包")
     selection.add_argument("--release", action="store_true",
                         help="构建默认发布集 (几个典型且简单的包, 见 --list 的发布列)")
@@ -1010,6 +1031,11 @@ def main():
     # 配置式扩展: 从 JSON 加载/覆盖包定义 (无需修改本脚本即可新增构建)
     for recipe in args.recipes:
         load_recipes(Path(recipe))
+    try:
+        overrides = version_overrides(args.version)
+    except ValueError as exc:
+        parser.error(str(exc))
+    packages = {**PACKAGES, **overrides}
 
     def package_names(values, option):
         names = []
@@ -1030,7 +1056,7 @@ def main():
     if args.list:
         print(f"\n{'包名':<16} {'类型':<10} {'版本':<10} {'构建系统':<8} 静态  动态  默认    发布  说明")
         print("-" * 110)
-        for name, pkg in sorted(PACKAGES.items()):
+        for name, pkg in sorted(packages.items()):
             static_mark = "✓" if pkg.supports_static else "✗"
             shared_mark = "✓" if pkg.supports_shared else "✗"
             rel_mark = "✓" if pkg.release_default else ""
@@ -1057,7 +1083,7 @@ def main():
     if not names:
         parser.error("未选中任何包，请检查 --only 和 --skip")
 
-    # 配方加载与依赖解析
+    # 依赖解析
     names = resolve_build_order(names)
     skipped_dependencies = skip_names.intersection(names)
     if skipped_dependencies:
@@ -1065,6 +1091,11 @@ def main():
     for name in names:
         if name not in PACKAGES:
             parser.error(f"依赖包未定义: {name}")
+    unused = overrides.keys() - set(names)
+    if unused:
+        parser.error(f"--version 指定了未选中的包: {', '.join(sorted(unused))}")
+    if overrides and (args.src_dir or args.v8_root):
+        parser.error("--version 不能与本地源码目录同时使用")
     if args.fetch and args.rebuild:
         parser.error("--fetch 与 --rebuild 不能组合")
     if args.src_dir and (len(names) != 1 or args.v8_root):
@@ -1078,11 +1109,13 @@ def main():
         parser.error("V8 单独构建，固定使用内置 Clang、riscv64-linux-gnu 和默认 ISA")
     # 在创建目录和预检工具链之前，统一确定各包的链接方式。预取无需链接。
     try:
-        plan = {name: ("fetch" if args.fetch else PACKAGES[name].resolve_linkage(args.linkage))
-                for name in names}
+        plan = []
+        for name in names:
+            pkg = packages[name]
+            plan.append((pkg, "fetch" if args.fetch else pkg.resolve_linkage(args.linkage)))
     except ValueError as exc:
         parser.error(str(exc))
-    modes = list(dict.fromkeys(plan.values()))
+    modes = list(dict.fromkeys(link for _, link in plan))
     mode = modes[0] if len(modes) == 1 else "mixed"
     toolchain.set_build_paths(args, mode)
     info(f"构建顺序: {' -> '.join(names)}")
@@ -1093,12 +1126,11 @@ def main():
         print(f"\n{'包':<18} {'类型':<12} {'构建':<12} {'链接':<8} {'源码'}")
         print("-" * 96)
         info(f"配置: {args.variant} 参数: {shlex.join(args.flags)}")
-        for name, link in plan.items():
-            pkg = PACKAGES[name]
+        for pkg, link in plan:
             src = args.src_dir or args.v8_root or pkg.git_url or pkg.archive_source(os.environ)
             if not (args.src_dir or args.v8_root) and pkg.git_url:
                 src += f" (ref={pkg.git_ref or 'HEAD'})"
-            print(f"{name:<18} {pkg.pkg_type:<12} "
+            print(f"{pkg.name:<18} {pkg.pkg_type:<12} "
                   f"{(pkg.custom_builder or pkg.build_system):<12} {link:<8} {src}")
         print(f"\n安装: {'是' if not args.no_install else '否'}"
               f"  并行: {args.jobs or detect_cpu_count()}"
@@ -1137,24 +1169,24 @@ def run_plan(parser, engines, plan, manifest):
     if "fetch" in engines:
         engine = engines["fetch"]
         try:
-            for name in plan:
-                with sources.checkout(engine, PACKAGES[name]) as (src, _):
-                    ok(f"{name} 源码: {src}")
+            for pkg, _ in plan:
+                with sources.checkout(engine, pkg) as (src, _):
+                    ok(f"{pkg.name} 源码: {src}")
         except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
             parser.error(str(exc))
         return
     try:
         for engine in engines.values():
-            if "v8" in plan:
+            if any(pkg.name == "v8" for pkg, _ in plan):
                 engine.options = {"variant": engine.args.variant}
             else:
                 toolchain.prepare(engine)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(f"工具链预检失败: {exc}")
     results = []
-    for name, link in plan.items():
+    for pkg, link in plan:
         engine = engines[link]
-        results.append(engine.build_package(configured_package(name, engine.args)))
+        results.append(engine.build_package(configured_package(pkg, engine.args)))
 
     print_summary(results)
     save_manifest(results, manifest)

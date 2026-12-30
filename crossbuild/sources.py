@@ -1,10 +1,12 @@
 """不同工具链共用源码，单个源的更新与构建互斥。"""
 from contextlib import contextmanager
+from dataclasses import replace
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -13,6 +15,28 @@ CACHE = Path(__file__).resolve().parent / "out" / "cache"
 
 def key(*values):
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def with_version(pkg, version, archive_stem=None):
+    """在选择缓存、预取和构建前解析同一份源码版本。"""
+    if pkg.git_url:
+        # 与 Bash 入口共用 git[:REF] 解析和引用校验。
+        lib = Path(__file__).resolve().parents[1] / "lib.sh"
+        result = subprocess.run(
+            ["bash", "-c", 'set -e; source "$1"; parse_git_ver "$2"; printf "%s" "$_GIT_REF"',
+             "git-version", lib, version], capture_output=True, text=True)
+        if result.returncode:
+            raise ValueError(f"{pkg.name}: 需要 git 或 git:REF，{result.stderr.strip()}")
+        return replace(pkg, version=version, git_ref=result.stdout)
+
+    if version == "git" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", version):
+        raise ValueError(f"{pkg.name}: 归档版本无效: {version}")
+    updated = replace(pkg, version=version)
+    if archive_stem:
+        updated.archive_stem = archive_stem(version)
+    if not updated.archive_name or (pkg.version != version and updated.archive_name == pkg.archive_name):
+        raise ValueError(f"{pkg.name}: 配方的归档文件名未随版本变化")
+    return updated
 
 
 def validate_paths(engine):
