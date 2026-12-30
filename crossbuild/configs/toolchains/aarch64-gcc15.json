@@ -1,0 +1,4 @@
+{
+  "target": "aarch64-linux-gnu",
+  "root": "gcc_153-glibc_243/cross-aarch64-linux-gnu"
+}

@@ -28,12 +28,12 @@ chmod +x "$tmp/curl"
 
 ./build-toolchain-gcc-batch.sh --help >/dev/null
 ./build-target-libs.sh --list >/dev/null
-./build-packages.py --native --release --static --strip --dry-run > "$tmp/plan"
+./crossbuild/build.py --native --release --static --strip --dry-run > "$tmp/plan"
 grep -Eq '^mbw +.*/mbw_[0-9.]+\.orig\.tar\.gz$' "$tmp/plan"
 grep -Eq '^sqlite3 +.*/sqlite-autoconf-[0-9]+\.tar\.gz$' "$tmp/plan"
 for pkg in strace stress-ng memtester iperf3; do
     grep -Eq "^$pkg +.*static +https://" "$tmp/plan"
-    if ./build-packages.py --native --only "$pkg" --shared --dry-run >/dev/null 2>&1; then
+    if ./crossbuild/build.py --native --only "$pkg" --shared --dry-run >/dev/null 2>&1; then
         error "$pkg 不应接受动态链接"
     fi
 done
@@ -74,7 +74,7 @@ download_mirrored gnu pkg.tar.gz "$dest"
 python3 -B - "$tmp" <<'PY'
 import os, runpy, sys
 from pathlib import Path
-packages = runpy.run_path("build-packages.py")["PACKAGES"]
+packages = runpy.run_path("crossbuild/build.py")["PACKAGES"]
 env = dict(os.environ, LOCATION="CN")
 try:
     packages["jemalloc"].archive_source(env, Path(sys.argv[1]) / "fail.tar.bz2")

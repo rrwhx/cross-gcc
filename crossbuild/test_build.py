@@ -1,0 +1,370 @@
+"""离线回归测试，直接运行 python3 -B crossbuild/test_build.py。"""
+import fcntl
+import json
+import os
+import runpy
+import shutil
+import sys
+from types import SimpleNamespace
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import artifacts
+import replay
+import toolchain
+import sources
+
+ROOT = Path(__file__).resolve().parent
+
+
+class CrossBuildTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("cmake"), "需要 Linux CMake")
+    def test_cmake_environment(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src/source"
+            src.mkdir(parents=True)
+            (src / "main.c").write_text("int main(void) { return 0; }\n")
+            (src / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.15)\nproject(test C)\n"
+                'file(APPEND "${CMAKE_BINARY_DIR}/value" "$ENV{CMAKE_PREFIX_PATH}")\n'
+                "add_executable(x265 main.c)\ninstall(TARGETS x265 DESTINATION bin)\n")
+            for prefix in ("first", "second", "second"):
+                subprocess.run([ROOT / "build.py", "--native", "--shared", "--only", "x265",
+                                "--src-dir", src.parent, "--work-dir", root / "work"],
+                               env=dict(os.environ, CMAKE_PREFIX_PATH=prefix),
+                               capture_output=True, check=True)
+            values = [p.read_text() for p in (root / "work").rglob("value")]
+            self.assertCountEqual(values, ["first", "second"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("make"), "需要 Linux Make")
+    def test_champsim_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "src"
+            src.mkdir()
+            cmd = [ROOT / "build.py", "--native", "--shared", "--only", "champsim",
+                   "--src-dir", src, "--work-dir", root / "work"]
+            (src / "Makefile").write_text("all:\n\tmkdir -p bin\n\tcp /bin/true bin/champsim\n")
+            subprocess.run(cmd, capture_output=True, check=True)
+            self.assertTrue((root / "work/install/usr/bin/champsim").is_file())
+            subprocess.run(cmd + ["--no-install"], capture_output=True, check=True)
+            (src / "Makefile").write_text("all:\n\ttrue\n")
+            for extra in ([], ["--no-install"]):
+                run = subprocess.run(cmd + extra, capture_output=True, text=True)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn("champsim", run.stdout + run.stderr)
+
+    def test_v8_outputs(self):
+        recipe = runpy.run_path(str(ROOT / "packages/v8/package.py"))["recipe"]
+        pkg = recipe(SimpleNamespace)
+        args = SimpleNamespace(strip=False, linkage="static", mabi=None, march=None, static_libs=False)
+        engine = SimpleNamespace(args=args, reader="readelf", options={}, recorder=None,
+                                 target="riscv64-linux-gnu", install=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "install"
+            for install in (False, True):
+                engine.install = install
+                folder = dest / "usr/bin" if install else root
+                folder.mkdir(parents=True, exist_ok=True)
+                for name in ("d8", "snapshot_blob.bin", "icudtl.dat"):
+                    (folder / name).write_bytes(b"\x7fELF")
+                    (folder / name).chmod(0o755)
+                if install:
+                    (dest / "host").mkdir()
+                    shutil.copy(folder / "d8", dest / "host/d8")
+                with patch.object(toolchain, "inspect_elf", return_value={}) as inspect:
+                    outputs = artifacts.collect(engine, pkg, root, dest, {})
+                    self.assertEqual(len(outputs), 4 if install else 3)
+                    inspect.assert_called_once()
+                    self.assertEqual(inspect.call_args.args[0], folder / "d8")
+                (folder / "icudtl.dat").unlink()
+                with self.assertRaisesRegex(RuntimeError, "icudtl.dat"):
+                    artifacts.collect(engine, pkg, root, dest, {})
+
+    def cli(self, *args, success=True):
+        p = subprocess.run([ROOT / "build.py", "--dry-run", *args],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.assertEqual(p.returncode == 0, success, p.stdout)
+        return p.stdout
+
+    def test_variants(self):
+        default = self.cli("--only", "coremark", "--profile", "rv64gc")
+        self.assertIn("riscv64-gcc15-rv64gc-static-", default)
+        self.assertNotIn("-march=", self.cli("--only", "coremark"))
+        self.assertRegex(default, r"参数: -march=rv64gc\s*\n")
+        rva = self.cli("--only", "coremark", "--toolchain", "riscv64-gcc16",
+                       "--profile", "rva23u64", "--mabi", "lp64d")
+        self.assertIn("-march=rva23u64 -mabi=lp64d", rva)
+        override = self.cli("--only", "x265", "--profile", "rv64gc", "--march", "rv64gcv",
+                            "--shared", "--toolchain", "riscv64-clang22")
+        self.assertIn("riscv64-clang22-rv64gc-shared-", override)
+        self.assertIn("-march=rv64gcv", override)
+        self.assertIn("static-libs", self.cli("--only", "x264,x265", "--static-libs"))
+
+    def test_invalid_options(self):
+        for options in [("--static", "--shared"), ("--toolchain", "missing"),
+                        ("--profile", "rv64gc", "--toolchain", "aarch64-gcc15"),
+                        ("--static-libs",), ("--native", "--target", "riscv64-linux-gnu")]:
+            with self.subTest(options=options):
+                self.cli("--only", "coremark", *options, success=False)
+        self.cli("--only", "v8", "--profile", "rv64gcv", success=False)
+        self.cli("--only", "v8", "--shared", success=False)
+
+    def test_v8(self):
+        self.assertIn("build_v8", self.cli("--only", "v8"))
+        args = (ROOT / "packages/v8/args.gn").read_text()
+        self.assertIn("v8_d8_static = true", args)
+        self.assertNotIn("riscv_use_rvv", args)
+
+    def test_v8_cache_guards(self):
+        module = runpy.run_path(str(ROOT / "packages/v8/package.py"))
+        pkg = module["recipe"](SimpleNamespace)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            engine = SimpleNamespace(src_dir=root, args=SimpleNamespace(v8_root=None))
+            tools = root / "depot_tools"
+            src = root / "v8"
+            def git(repo, *args):
+                return subprocess.check_output(["git", "-C", repo, *args], text=True).strip()
+            for repo, url in [(tools, module["TOOLS_URL"]), (src, pkg.git_url)]:
+                repo.mkdir()
+                git(repo, "init", "-q")
+                git(repo, "remote", "add", "origin", url)
+                (repo / "file").write_text("clean")
+                git(repo, "add", "file")
+                git(repo, "-c", "user.name=test", "-c", "user.email=test@example.org",
+                    "commit", "-qm", "test")
+            module["source"].__globals__["DEPOT"] = git(tools, "rev-parse", "HEAD")
+            pkg.git_ref = git(src, "rev-parse", "HEAD")
+            stamp = root / ".v8-synced"
+            stamp.write_text("invalid")
+            with self.assertRaisesRegex(ValueError, "同步记录"):
+                module["source"](engine, pkg)
+            stamp.write_text(pkg.git_ref)
+            (src / "extra").touch()
+            with self.assertRaisesRegex(ValueError, "未跟踪"):
+                module["source"](engine, pkg)
+            (tools / "file").write_text("dirty")
+            with self.assertRaisesRegex(ValueError, "depot_tools"):
+                module["source"](engine, pkg)
+
+    def test_champsim(self):
+        self.cli("--only", "champsim", "--native", "--shared")
+        self.cli("--only", "champsim", "--native", "--static", success=False)
+
+    def test_riscv_macros(self):
+        for vector in (True, False):
+            macros = "#define __riscv_xlen 64\n"
+            if vector:
+                macros += "#define __riscv_vector 1\n"
+            with patch("subprocess.check_output", return_value=macros):
+                env = {"CC": "wrapper"}
+                self.assertEqual(toolchain.probe_riscv(env, "riscv64-linux-gnu")["vector"], vector)
+                with self.assertRaisesRegex(ValueError, "__riscv_xlen"):
+                    toolchain.probe_riscv(env, "riscv32-linux-gnu")
+
+    def test_elf(self):
+        header = "Data: little endian\nClass: ELF64\nMachine: RISC-V\nFlags: 0x5, RVC, double-float ABI\n"
+        def inspect(extra, target="riscv64-linux-gnu", abi="lp64d", kind="EXEC"):
+            with patch("subprocess.check_output", return_value=header + f"Type: {kind}\n" + extra):
+                return toolchain.inspect_elf("test", target, True, abi, march="rv64gc", vector=False)
+        self.assertFalse(inspect(" DYNAMIC 0x0", kind="DYN")["dynamic"])
+        for extra in (" INTERP 0x0", "(NEEDED) Shared library: [libc.so.6]",
+                      "Tag_RISCV_arch: rv64i2p1_v1p0"):
+            with self.assertRaises(ValueError):
+                inspect(extra)
+        with self.assertRaises(ValueError):
+            inspect("", "aarch64-linux-gnu")
+        with self.assertRaises(ValueError):
+            inspect("", abi="lp64")
+
+    def test_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            text = self.cli("--release", "--static", "--work-dir", tmp)
+            self.assertFalse(list(Path(tmp).iterdir()))
+            for name in ("coremark", "mbw", "fio", "strace", "stress-ng", "iperf3", "sqlite3"):
+                self.assertIn(name, text)
+
+    def test_source_options(self):
+        self.cli("--only", "x264,x265", "--src-dir", ".", success=False)
+        self.cli("--only", "x264", "--rebuild", "--fetch", success=False)
+        with tempfile.TemporaryDirectory() as temp:
+            src = Path(temp) / "local"
+            src.mkdir()
+            (src / "local.txt").write_text("work")
+            output = subprocess.check_output([
+                ROOT / "build.py", "--only", "coremark", "--src-dir", src,
+                "--target", "missing-linux-gnu", "--fetch", "--work-dir", Path(temp) / "build"
+            ], text=True)
+            self.assertIn(str(src), output)
+            self.assertEqual([f.name for f in src.iterdir()], ["local.txt"])
+
+    def test_build_area(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            before = sources.build_area(base, "app", "profile")
+            self.assertEqual(before, sources.build_area(base, "app", "profile"))
+            after = sources.build_area(base, "app", "profile", rebuild=True)
+            self.assertNotEqual(before, after)
+            self.assertTrue(before.exists())
+            self.assertEqual(after, sources.build_area(base, "app", "profile"))
+            self.assertNotEqual(after, sources.build_area(base, "app", "another"))
+
+    def test_reject_source_writes_before_setup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src = base / "src"
+            src.mkdir()
+            alias = base / "alias"
+            alias.symlink_to(src)
+            (src / "cc").write_text("keep")
+            for flag in ("--build-dir", "--log-dir", "--install-dir", "--manifest",
+                         "--download-dir", "--work-dir"):
+                with self.subTest(flag=flag):
+                    path = alias / "cc" if flag == "--manifest" else alias
+                    result = subprocess.run([ROOT / "build.py", "--native", "--only", "coremark",
+                                             "--march", "x86-64", "--src-dir", src,
+                                             "--work-dir", base / "out", flag, path],
+                                            capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("外部源码", result.stderr)
+                    self.assertFalse((base / "out").exists())
+                    self.assertEqual(list(src.iterdir()), [src / "cc"])
+                    self.assertEqual((src / "cc").read_text(), "keep")
+
+    def test_shared_build_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shared = Path(tmp) / "shared"
+            shared.mkdir()
+            with (shared / ".build.lock").open("a") as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                result = subprocess.run([ROOT / "build.py", "--only", "x264", "--native",
+                                         "--work-dir", Path(tmp) / "other", "--build-dir", shared],
+                                        capture_output=True, text=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("正在构建", result.stderr)
+                self.assertFalse((shared / ".compilers").exists())
+
+    def test_checkout_alias(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(sources, "CACHE", Path(tmp)):
+            args = SimpleNamespace(src_dir=None, v8_root=None)
+            engine = SimpleNamespace(args=args)
+            pkg = SimpleNamespace(name="demo", git_url="example", git_ref="main",
+                                  git_recursive=False, source_url="", archive_name="", version="1")
+            def fetch(pkg):
+                src = engine.src_dir / pkg.name
+                src.mkdir()
+                return src, ""
+            engine.fetch_source = fetch
+            with sources.checkout(engine, pkg) as (src, _):
+                alias = Path(tmp) / "alias"
+                alias.symlink_to(src)
+                self.assertEqual(sources.lock_path(alias), sources.lock_path(src))
+            args.src_dir = alias
+            with sources.checkout(engine, pkg):
+                with sources.lock_path(src).open("a") as lock:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_elf_identity(self):
+        header = "Type: EXEC\nClass: ELF64\nMachine: Advanced Micro Devices X86-64\nData: little endian\n"
+        with patch("subprocess.check_output", return_value=header):
+            for target in ("arm-linux-gnueabihf", "mipsel-linux-gnu", "i386-linux-gnu", "other-linux"):
+                with self.assertRaises(ValueError):
+                    toolchain.inspect_elf("app", target, False)
+            probe = toolchain.inspect_elf("app", "", False)
+            for key in ("data", "machine", "elf_class"):
+                with self.assertRaises(ValueError):
+                    toolchain.inspect_elf("app", "", False, probe={**probe, key: "wrong"})
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("gcc"), "需要 Linux GCC")
+    def test_no_install_nested_program(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src"
+            script = src / "Tools/Scripts/build-jsc"
+            script.parent.mkdir(parents=True)
+            for command, message in [("gcc -static -x c -o build_static/bin/jsc - <<EOF\n"
+                                      "int main(void){return 0;}\nEOF\ncp /bin/true helper", None),
+                                     ("gcc -c -x c /dev/null -o build_static/bin/jsc && "
+                                      "chmod +x build_static/bin/jsc", "ELF 类型 REL"),
+                                     ("cp /bin/true build_static/bin/jsc", "INTERP"),
+                                     ("true", "缺少声明产物")]:
+                script.write_text("#!/bin/sh\nmkdir -p build_static/bin\n" + command + "\n")
+                script.chmod(0o755)
+                result = subprocess.run([ROOT / "build.py", "--native", "--only", "jsc",
+                                         "--src-dir", src, "--no-install", "--static",
+                                         "--work-dir", Path(tmp) / "work"],
+                                        capture_output=True, text=True)
+                if message is None:
+                    self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                    continue
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr + result.stdout)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("gcc"), "需要 Linux GCC")
+    def test_replay_environment(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, TEMP_INPUT="original"):
+            rec = replay.Recorder(Path(tmp), SimpleNamespace(package="test", commands=[]))
+            env = dict(os.environ, RECIPE_FLAG="literal $HOME", PATH="/tools:" + os.environ["PATH"])
+            del env["TEMP_INPUT"]
+            rec.command(["bash", "-c", 'test -z "${TEMP_INPUT+x}" && echo "$RECIPE_FLAG $PATH"'], env=env)
+            rec.command(["bash", "-c", 'echo "$TEMP_INPUT $PATH ${RECIPE_FLAG-unset}"'])
+            script = rec.path.read_text()
+            self.assertNotIn(os.environ["PATH"], script)
+            caller = dict(os.environ, TEMP_INPUT="caller", PATH="/caller:" + os.environ["PATH"])
+            caller.pop("RECIPE_FLAG", None)
+            output = subprocess.check_output(["bash", rec.path], env=caller, text=True)
+            self.assertEqual(output.splitlines()[1:], ["literal $HOME /tools:" + caller["PATH"],
+                                                      "caller " + caller["PATH"] + " unset"])
+
+    def test_reproduce(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "source ' $HOME"
+            src.mkdir()
+            include = root / "include $test"
+            include.mkdir()
+            (include / "replay_test.h").write_text("#define STATUS 0\n")
+            (src / "main.c").write_text('#include <replay_test.h>\nint main(void) { return STATUS; }\n')
+            (src / "Makefile").write_text(
+                "compile:\n\t@test -z \"$${C_INCLUDE_PATH+x}\"\n\t@echo logs-visible\n\tmkdir -p out\n"
+                "\t$(CC) main.c -static -o out/coremark.exe\n")
+            cmd = [ROOT / "build.py", "--only", "coremark", "--native", "--static",
+                   "--src-dir", src, "--strip", "--work-dir", root / "work",
+                   "--log-dir", root / "logs"]
+            env = dict(os.environ, TMPDIR=tmp, CPATH=str(include), UNUSED_SECRET="not-in-replay-1234")
+            env.pop("C_INCLUDE_PATH", None)
+            run = subprocess.run(cmd, env=env, capture_output=True, text=True, check=True)
+            self.assertNotIn("logs-visible", run.stdout)
+            log = root / "logs/coremark"
+            self.assertIn("logs-visible", (log / "build.log").read_text())
+            script = log / "reproduce.sh"
+            self.assertNotIn(env["UNUSED_SECRET"], script.read_text())
+            self.assertIn("readelf", (log / "commands.log").read_text())
+            (root / "work").rename(root / "old-work")
+            self.assertNotIn(str(include), script.read_text())
+            output = subprocess.check_output(["bash", script], env=env, text=True, cwd=root)
+            directory = Path(output.splitlines()[0].split(": ", 1)[1])
+            subprocess.run([directory / "install/usr/bin/coremark"], check=True)
+            (src / "Makefile").write_text("compile:\n\t@echo failed-command\n\t@false\n")
+            run = subprocess.run(cmd + ["--verbose"], env=env, text=True, capture_output=True)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn("failed-command", run.stdout)
+            failed = subprocess.run(["bash", script], env=env, text=True, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("failed-command", failed.stdout)
+            self.assertNotIn("readelf", script.read_text())
+
+    def test_unknown_profile_key(self):
+        with patch.object(Path, "read_text", return_value=json.dumps({"typo": True})):
+            with self.assertRaises(ValueError):
+                toolchain.config("profiles", "bad", ["march"])
+
+
+if __name__ == "__main__":
+    unittest.main()

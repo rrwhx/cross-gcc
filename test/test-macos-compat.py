@@ -19,7 +19,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 BASH = shutil.which("bash")
 sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location("build_packages", ROOT / "build-packages.py")
+spec = importlib.util.spec_from_file_location("build_packages", ROOT / "crossbuild/build.py")
 build_packages = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = build_packages
 spec.loader.exec_module(build_packages)
@@ -205,10 +205,9 @@ class MacOSCompatibility(unittest.TestCase):
                     self.assertEqual(zlib_env["CHOST"], target)
                 with self.subTest(native=native, target=target, static=static, package="lz4"):
                     with patch.object(build_packages, "run_cmd", return_value=SimpleNamespace(returncode=0)) as run:
-                        with patch.object(engine, "_collect_outputs"):
-                            engine._build_make(build_packages.PACKAGES["lz4"], self.src,
-                                               self.work / "lib-build", self.work / "install",
-                                               SimpleNamespace(commands=[]))
+                        engine._build_make(build_packages.PACKAGES["lz4"], self.src,
+                                           self.work / "lib-build", self.work / "install",
+                                           SimpleNamespace(commands=[]))
                     self.assertEqual(run.call_count, 2)
                     for call in run.call_args_list:
                         self.assertEqual("TARGET_OS=Linux" in call.args[0], not native and "-linux-" in target)
@@ -225,9 +224,8 @@ class MacOSCompatibility(unittest.TestCase):
                 package = build_packages.PACKAGES["zstd"]
                 self.assertEqual(package.build_system, "cmake")
                 with patch.object(build_packages, "run_cmd", return_value=SimpleNamespace(returncode=0)) as run:
-                    with patch.object(engine, "_collect_outputs"):
-                        engine._build_cmake(package, self.src, self.work / "lib-build",
-                                            self.work / "install", SimpleNamespace(commands=[]))
+                    engine._build_cmake(package, self.src, self.work / "lib-build",
+                                        self.work / "install", SimpleNamespace(commands=[]))
                 configure = run.call_args_list[0].args[0]
                 self.assertIn("-DCMAKE_SYSTEM_NAME=Linux", configure)
                 self.assertEqual("-DZSTD_BUILD_SHARED=OFF" in configure, static)

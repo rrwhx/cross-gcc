@@ -1,0 +1,72 @@
+diff --git a/gni/v8.gni b/gni/v8.gni
+index f11c7e74..df15d209 100644
+--- a/gni/v8.gni
++++ b/gni/v8.gni
+@@ -530,6 +530,13 @@ template("v8_header_set") {
+   }
+ }
+
++declare_args() {
++  # Only the Linux riscv64 d8 executable uses the static runtime.
++  v8_d8_static = false
++  v8_d8_static_lib_dir = ""
++  v8_d8_static_gcc_dir = ""
++}
++
+ template("v8_executable") {
+   if (is_ios) {
+     import("//build/config/ios/rules.gni")
+@@ -571,7 +578,20 @@ template("v8_executable") {
+         configs -= invoker.remove_configs
+       }
+       configs += invoker.configs
+-      if (is_linux || is_chromeos) {
++      if (v8_d8_static && target_name == "d8" && is_linux &&
++          current_cpu == "riscv64") {
++        assert(v8_d8_static_gcc_dir != "" && v8_d8_static_lib_dir != "")
++        configs -= [
++          "//build/config:executable_config",
++          "//build/config/compiler:export_dynamic",
++        ]
++        ldflags = [
++          "-static",
++          "--gcc-install-dir=" + v8_d8_static_gcc_dir,
++          "-B" + v8_d8_static_lib_dir,
++          "-L" + v8_d8_static_lib_dir,
++        ]
++      } else if (is_linux || is_chromeos) {
+         # For enabling ASLR.
+         ldflags = [ "-pie" ]
+       }
+diff --git a/include/v8-internal.h b/include/v8-internal.h
+index 0c12a070..dd751a29 100644
+--- a/include/v8-internal.h
++++ b/include/v8-internal.h
+@@ -234,11 +234,11 @@ constexpr size_t kSandboxSizeLog2 = 37;  // 128 GB
+ // 16 GB so that the base address + size for the emulated virtual address space
+ // lies within the 64 GB total virtual address space.
+ constexpr size_t kSandboxSizeLog2 = 34;  // 16 GB
+-#elif defined(V8_HOST_ARCH_RISCV64)
++#elif defined(V8_TARGET_ARCH_RISCV64)
+ // Most RISC-V hardware currently uses Sv39 (39-bit VA, 256GB userspace).
+ // Limit the sandbox to 128GB (a quarter of Sv39 userspace) to avoid exceeding
+-// the available virtual address space. Uses V8_HOST_ARCH so that simulator
+-// builds on x64 are not unnecessarily constrained.
++// the available virtual address space. Cross-built snapshots must use the
++// same sandbox size as the target runtime.
+ constexpr size_t kSandboxSizeLog2 = 37;  // 128 GB
+ #elif defined(V8_TARGET_ARCH_LOONG64)
+ // Some hardwares like 2k3000 only have 40-bit virtual address space, 39 bits
+diff --git a/src/execution/riscv/simulator-riscv.cc b/src/execution/riscv/simulator-riscv.cc
+index f2fc6813..d28e5ee8 100644
+--- a/src/execution/riscv/simulator-riscv.cc
++++ b/src/execution/riscv/simulator-riscv.cc
+@@ -2897,7 +2897,7 @@ uint16_t Simulator::F16FmaHelper(Float16 a, Float16 b, Float16 c) {
+ }
+
+ namespace {
+-inline Float16 NegateF16(Float16 value) {
++[[maybe_unused]] inline Float16 NegateF16(Float16 value) {
+   return Float16::FromBits(static_cast<uint16_t>(value.get_bits() ^ 0x8000));
+ }
+ }  // namespace

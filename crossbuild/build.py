@@ -1,20 +1,21 @@
 #!/usr/bin/env python3
 """
-build-packages.py — 跨平台构建系统
+crossbuild/build.py — 跨平台构建系统
 
 声明式包定义 + 命令式构建后端，支持库/可执行程序的交叉编译与本地编译。
 静态/动态链接为一等公民。产物包含源码位置、执行命令、版本等完整元数据。
 
 用法:
-  ./build-packages.py --list                           # 列出所有可用包
-  ./build-packages.py --only x264,x265 --target riscv64-linux-gnu --static
-  ./build-packages.py --only zlib,zstd --target aarch64-linux-gnu --toolchain-dir ./cross-aarch64-linux-gnu
-  ./build-packages.py --only champsim --native                # 本地构建
-  ./build-packages.py --only x264 --target riscv64-linux-gnu --no-install --static
+  ./crossbuild/build.py --list                           # 列出所有可用包
+  ./crossbuild/build.py --only x264,x265 --target riscv64-linux-gnu --static
+  ./crossbuild/build.py --only zlib,zstd --target aarch64-linux-gnu --toolchain-dir ./cross-aarch64-linux-gnu
+  ./crossbuild/build.py --only champsim --native --shared                # 本地构建
+  ./crossbuild/build.py --only x264 --target riscv64-linux-gnu --no-install --static
 """
 
 import argparse
-import hashlib
+from contextlib import ExitStack
+import fcntl
 import json
 import os
 import shlex
@@ -27,6 +28,14 @@ import time
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Optional
+import runpy
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+import artifacts
+import toolchain
+import sources
+import replay
 
 # ============================================================================
 # 构建结果 / 元数据
@@ -59,7 +68,7 @@ class PackageDef:
     name: str
     version: str
     description: str = ""
-    # 源码获取
+    # 阶段命令与源码获取
     source_url: str = ""          # 自定义下载地址
     archive_ext: str = ""         # 内置镜像组的归档后缀
     archive_stem: str = ""        # 不含后缀的归档名，可用 {ver}，默认为“包名-版本”
@@ -74,6 +83,7 @@ class PackageDef:
     supports_static: bool = True
     supports_shared: bool = True
     # 类型
+    program: str = ""  # 安装后必须提供的目标程序
     pkg_type: str = "library"     # library | executable | framework
     # 依赖 (其他包名)
     dependencies: list = field(default_factory=list)
@@ -161,7 +171,7 @@ class PackageDef:
                 get_mirrors "$2" "$3" urls
                 resolve_download_url "${urls[0]}"
             fi
-        """, "archive-source", str(Path(__file__).resolve().with_name("lib.sh")),
+        """, "archive-source", str(ROOT.parent / "lib.sh"),
                group, path, str(dest or "")]
         # 即使首个包下载失败，也将探测结果传给后续包。
         result = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, text=True)
@@ -180,6 +190,8 @@ PACKAGES: dict[str, PackageDef] = {}
 
 
 def register(pkg: PackageDef):
+    if not pkg.name or not all(c.isalnum() or c in "-_+." for c in pkg.name) or pkg.name.startswith("."):
+        raise ValueError(f"包名无效: {pkg.name}")
     PACKAGES[pkg.name] = pkg
     return pkg
 
@@ -318,56 +330,6 @@ register(PackageDef(
     release_default=True,
 ))
 
-register(PackageDef(
-    name="x264",
-    version="master",
-    description="H.264/AVC 编码器",
-    git_url="https://code.videolan.org/videolan/x264.git",
-    git_ref="stable",
-    build_system="autotools",
-    pkg_type="executable",
-    # x264 手写 configure: 认 --host, 但工具链靠 --cross-prefix;
-    # 静态可执行文件需 --extra-ldflags=-static (--enable-static 仅管库)
-    cross_prefix_arg="--cross-prefix={target}-",
-    link_args_auto=False,
-    static_args=["--enable-static", "--extra-ldflags=-static"],
-    shared_args=["--enable-shared"],
-    static_link_exe=False,  # 已由 --extra-ldflags 处理, 无需重复注入
-))
-
-register(PackageDef(
-    name="x265",
-    version="master",
-    description="H.265/HEVC 编码器",
-    git_url="https://bitbucket.org/multicoreware/x265_git.git",
-    build_system="cmake",
-    source_subdir="source",
-    cmake_args=["-DENABLE_SHARED=OFF", "-DSTATIC_LINK_CRT=ON"],
-    supports_shared=True,
-    pkg_type="executable",
-))
-
-register(PackageDef(
-    name="coremark",
-    version="main",
-    description="EEMBC CoreMark CPU 基准测试",
-    git_url="https://github.com/eembc/coremark.git",
-    build_system="make",
-    pkg_type="executable",
-    # PORT_DIR=posix: 默认按宿主 uname 检测, 交叉编译语义不符
-    # compile 目标: 默认 run 目标会执行二进制, 交叉下不可运行
-    make_args=["PORT_DIR=posix", "compile", "OPATH=out/"],
-    # XCFLAGS 是 coremark 自己的追加标志入口; PERFORMANCE_RUN=1 为标准测试种子
-    link_args_auto=False,
-    static_args=["XCFLAGS=-static -DPERFORMANCE_RUN=1"],
-    supports_shared=False,
-    # coremark 无 install 目标, 产物名为 coremark.exe, 靠声明式安装重命名
-    # 装到 usr/bin 以保持发布树的 FHS 层次一致
-    # (initramfs 内放 /root/coremark 是 build-busybox.sh 的职责, 与此无关)
-    has_install_target=False,
-    install_files={"out/coremark.exe": "/usr/bin/coremark"},
-    release_default=True,
-))
 
 register(PackageDef(
     name="fio",
@@ -547,8 +509,9 @@ register(PackageDef(
     git_recursive=True,
     build_system="custom",
     custom_builder="build_champsim",
+    install_files={"bin/champsim": "/usr/bin/champsim"},
     supports_static=False,
-    supports_shared=False,
+    supports_shared=True,
     pkg_type="framework",
 ))
 
@@ -608,25 +571,38 @@ def ok(msg):
     print(f"{Colors.GREEN}[OK]{Colors.RESET} {msg}")
 
 
-def run_cmd(cmd: list[str], cwd=None, env=None, log_file=None) -> subprocess.CompletedProcess:
-    """执行命令并记录，失败时打印尾部日志"""
-    cmd_str = shlex.join(cmd)
-    info(f"  $ {cmd_str}")
-
-    if log_file:
-        log_file.parent.mkdir(parents=True, exist_ok=True)
-        with open(log_file, "w") as f:
-            result = subprocess.run(cmd, cwd=cwd, env=env,
-                                    stdout=f, stderr=subprocess.STDOUT)
-        if result.returncode != 0:
-            # 打印日志最后 30 行
-            lines = log_file.read_text().splitlines()
-            error(f"命令失败 (exit {result.returncode})，日志尾部:")
-            for line in lines[-30:]:
-                print(f"    {line}", file=sys.stderr)
-        return result
-    else:
+def run_cmd(cmd, cwd=None, env=None, log_file=None, *, verbose=False, announced=False):
+    """保留阶段日志；详细模式将同一输出流同时转发到终端。"""
+    cmd = list(map(str, cmd))
+    prefix = f"cd {shlex.quote(str(cwd))} && " if cwd else ""
+    if not announced:
+        info(f"  $ {prefix}{shlex.join(cmd)}")
+    sys.stdout.flush()
+    if not log_file:
         return subprocess.run(cmd, cwd=cwd, env=env)
+
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    with log_file.open("wb") as log:
+        log.write(f"$ {prefix}{shlex.join(cmd)}\n".encode())
+        log.flush()
+        if verbose:
+            with subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT) as proc:
+                while chunk := proc.stdout.read1(65536):
+                    log.write(chunk)
+                    sys.stdout.buffer.write(chunk)
+                    sys.stdout.buffer.flush()
+                result = subprocess.CompletedProcess(cmd, proc.wait())
+        else:
+            result = subprocess.run(cmd, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
+    if result.returncode:
+        error(f"命令失败 (exit {result.returncode})，日志: {log_file}")
+        if not verbose:
+            from collections import deque
+            with log_file.open(errors="replace") as log:
+                for line in deque(log, maxlen=30):
+                    print("    " + line.rstrip(), file=sys.stderr)
+    return result
 
 
 def detect_cpu_count() -> int:
@@ -637,11 +613,20 @@ def detect_cpu_count() -> int:
 # 构建引擎
 # ============================================================================
 
+def cmake_environment(env):
+    """构建目录和配置标记使用同一组影响 CMake 配置的环境变量。"""
+    return {k: env.get(k) for k in (
+        "CC", "CXX", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS",
+        "CMAKE_PREFIX_PATH", "CMAKE_TOOLCHAIN_FILE", "CMAKE_GENERATOR")}
+
+
 class BuildEngine:
     """构建引擎：管理源码获取、编译、安装"""
 
     def __init__(self, args):
         self.args = args
+        self.recorder = None
+        self.verbose = getattr(args, "verbose", False)
         self.target = args.target
         self.native = args.native
         self.static = args.static
@@ -649,8 +634,8 @@ class BuildEngine:
         self.jobs = args.jobs or detect_cpu_count()
         self.work_dir = Path(args.work_dir).resolve()
         self.download_dir = (Path(args.download_dir).resolve() if args.download_dir
-                             else self.work_dir / "downloads")
-        self.src_dir = self.work_dir / f"src-{self.target or 'native'}"
+                             else sources.CACHE / "downloads")
+        self.src_dir = sources.CACHE / "sources"
         self.build_base = (Path(args.build_dir).resolve() if args.build_dir
                            else self.work_dir / f"build-{self.target or 'native'}")
         self.log_dir = (Path(args.log_dir).resolve() if args.log_dir
@@ -681,16 +666,35 @@ class BuildEngine:
             self.env["CXX"] = args.cxx or "g++"
             self.sysroot = None
 
+        sources.validate_paths(self)
         # 创建目录
-        for d in [self.download_dir, self.src_dir, self.build_base, self.log_dir]:
+        for d in [self.work_dir, self.download_dir, self.src_dir, self.build_base, self.log_dir]:
             d.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------------
-    # 源码获取
+    # 阶段命令与源码获取
     # ------------------------------------------------------------------
+
+    def run(self, cmd, cwd=None, env=None, log_file=None):
+        if self.verbose:
+            if cmd[:2] == ["cmake", "--build"]:
+                cmd = [*cmd, "--verbose"]
+            elif cmd[0] == "make":
+                cmd = [*cmd, "V=1", "VERBOSE=1"]
+            elif str(cmd[0]).endswith("/ninja"):
+                cmd = [*cmd, "-v"]
+        if self.recorder:
+            self.recorder.command(cmd, cwd, env)
+            label = (log_file.name.removeprefix(self.recorder.result.package + "_") if log_file
+                     else f"step-{len(self.recorder.result.commands)}.log")
+            log_file = self.recorder.path.parent / label
+        return run_cmd(cmd, cwd=cwd, env=env, log_file=log_file, verbose=self.verbose,
+                       announced=self.recorder is not None)
 
     def fetch_source(self, pkg: PackageDef) -> tuple[Path, str]:
         """获取源码，返回源码目录和归档地址。Git 源码单独记录仓库与提交。"""
+        if pkg.name in SOURCES:
+            return SOURCES[pkg.name](self, pkg)
         if pkg.git_url:
             return self._git_clone(pkg), ""
         elif pkg.source_url or pkg.archive_ext:
@@ -703,25 +707,22 @@ class BuildEngine:
         # 与 Bash 构建脚本共用引用解析、缓存校验和更新逻辑；参数不插入 shell 文本。
         cmd = ["bash", "-c",
                'set -euo pipefail; source "$1"; git_clone "$2" "$3" "$4" "$5" "$6"',
-               "git-source", str(Path(__file__).resolve().with_name("lib.sh")),
+               "git-source", str(ROOT.parent / "lib.sh"),
                pkg.git_url, str(dest), "1", pkg.git_ref,
                str(pkg.git_recursive).lower()]
         step(f"获取 Git 源码 {pkg.name} ({pkg.git_ref or 'HEAD'})")
-        r = run_cmd(cmd, env=self.env, log_file=self.log_dir / f"{pkg.name}_clone.log")
+        r = run_cmd(cmd, env=self.env, log_file=self.log_dir / f"{pkg.name}_clone.log", verbose=self.verbose)
         if r.returncode != 0:
             raise RuntimeError(f"获取 Git 源码失败: {pkg.name}")
+        # 公共工作树不能将本地修改悄悄带入其它工具链的构建。
+        if sources.revision(dest, self.env)[1]:
+            raise RuntimeError(f"共享 Git 缓存存在修改，请用 --src-dir 指定本地源码: {dest}")
         return dest
 
     def _download_tar(self, pkg: PackageDef) -> tuple[Path, str]:
         fname = pkg.archive_name
         archive = self.download_dir / fname
-        # 猜测解压后目录名
-        for ext in (".tar.gz", ".tar.bz2", ".tar.xz", ".tgz"):
-            if fname.endswith(ext):
-                dirname = fname[:-len(ext)]
-                break
-        else:
-            dirname = fname.rsplit(".", 1)[0]
+        dirname = sources.archive_dir(fname)
         src_path = self.src_dir / dirname
 
         if src_path.exists():
@@ -752,16 +753,19 @@ class BuildEngine:
     def build_package(self, pkg: PackageDef) -> BuildResult:
         """构建单个包"""
         t0 = time.time()
+        resources = ExitStack()
         result = BuildResult(
             package=pkg.name,
             version=pkg.version,
             target=self.target or "native",
-            link_type="static" if self.static else "shared",
+            link_type=self.args.linkage,
             source_dir="",
             build_dir="",
             install_dir="",
         )
 
+        self.recorder = replay.Recorder(self.log_dir, result)
+        result.inputs["reproduce"] = str(self.recorder.path)
         try:
             if self.static and not pkg.supports_static:
                 raise RuntimeError(f"{pkg.name}: 不支持所请求的静态链接")
@@ -770,17 +774,20 @@ class BuildEngine:
             if pkg.custom_builder and pkg.custom_builder not in CUSTOM_BUILDERS:
                 raise RuntimeError(f"{pkg.name}: 未注册自定义构建函数 '{pkg.custom_builder}'")
             # 获取源码
-            src_path, source_url = self.fetch_source(pkg)
+            src_path, source_url = resources.enter_context(sources.checkout(self, pkg))
+            commit, dirty = sources.revision(src_path, self.env)
             result.source_dir = str(src_path)
 
             # 输入元数据 (可复现构建所需的全部输入)
             result.inputs = {
+                **self.options,
+                **result.inputs,
                 "source_url": source_url,
-                "git_url": pkg.git_url,
-                "git_ref": pkg.git_ref,
-                "git_commit": subprocess.check_output(
-                    ["git", "-C", str(src_path), "rev-parse", "HEAD"],
-                    env=self.env, text=True).strip() if pkg.git_url else "",
+                "git_url": "" if self.args.src_dir else pkg.git_url,
+                "git_ref": "" if self.args.src_dir else pkg.git_ref,
+                "git_commit": commit,
+                "source_dirty": dirty,
+                "external_source": bool(self.args.src_dir or self.args.v8_root),
                 "build_system": pkg.custom_builder or pkg.build_system,
                 "cc": self.env.get("CC", ""),
                 "cxx": self.env.get("CXX", ""),
@@ -792,25 +799,31 @@ class BuildEngine:
             }
 
             # 构建目录
-            build_dir = self.build_base / pkg.name
-            if build_dir.exists():
-                shutil.rmtree(build_dir)
-            build_dir.mkdir(parents=True)
+            if pkg.build_system == "cmake":
+                identity = sources.key(str(src_path), commit, self.options, asdict(pkg),
+                                       cmake_environment(self._link_env(pkg)))
+                build_dir = sources.build_area(self.build_base, pkg.name, identity, self.args.rebuild)
+            else:
+                build_dir = Path(tempfile.mkdtemp(prefix=pkg.name + "-", dir=self.build_base))
+            output_root = build_dir
+            if pkg.build_system == "script" or pkg.custom_builder == "build_champsim":
+                # 这些上游脚本写入源码树，只在任务副本中执行。
+                src_path = shutil.copytree(src_path, build_dir / "source")
+                output_root = src_path
             result.build_dir = str(build_dir)
 
             # 安装目录
             if self.install and self.install_dir:
                 inst_dir = self.install_dir
-            elif self.install and self.sysroot:
-                inst_dir = self.sysroot
             else:
                 inst_dir = build_dir / "_install"
             inst_dir.mkdir(parents=True, exist_ok=True)
             result.install_dir = str(inst_dir)
+            self.recorder.setup(pkg, Path(result.source_dir), build_dir, inst_dir, self.env)
 
             # 安装前快照: 用于事后判定本包新增了哪些文件
             # (多包共用 --install-dir 时避免产物归属错串)
-            self._inst_pre_snapshot = self._snapshot_tree(inst_dir) if self.install else {}
+            pre = artifacts.snapshot(inst_dir) if self.install else {}
 
             # 选择构建方法
             if pkg.custom_builder and pkg.custom_builder in CUSTOM_BUILDERS:
@@ -826,21 +839,22 @@ class BuildEngine:
             elif pkg.build_system == "script":
                 self._build_script(pkg, src_path, build_dir, inst_dir, result)
             elif pkg.build_system == "custom":
-                if pkg.custom_builder and pkg.custom_builder in CUSTOM_BUILDERS:
-                    CUSTOM_BUILDERS[pkg.custom_builder](self, pkg, src_path, build_dir, inst_dir, result)
-                else:
-                    raise RuntimeError(f"{pkg.name}: custom 构建系统但无自定义构建函数")
+                raise RuntimeError(f"{pkg.name}: custom 构建系统但无自定义构建函数")
             else:
                 raise RuntimeError(f"{pkg.name}: 未知构建系统 '{pkg.build_system}'")
 
+            result.outputs = artifacts.collect(self, pkg, output_root, inst_dir, pre)
             result.success = True
-            ok(f"{pkg.name} {pkg.version} 构建完成 ({self.target or 'native'}, {'static' if self.static else 'shared'})")
+            ok(f"{pkg.name} {pkg.version} 构建完成 ({self.target or 'native'}, {self.args.linkage})")
 
         except Exception as e:
             result.error = str(e)
             error(f"{pkg.name} 构建异常: {e}")
 
         finally:
+            resources.close()
+            self.recorder.finish()
+            self.recorder = None
             result.duration_seconds = round(time.time() - t0, 2)
             self.results.append(result)
         return result
@@ -856,6 +870,8 @@ class BuildEngine:
         前者由 BUILD_SHARED_LIBS/--disable-shared 控制, 后者必须显式 -static。
         """
         if not self.static:
+            return False
+        if getattr(self.args, "static_libs", False):
             return False
         if pkg.static_link_exe is not None:
             return pkg.static_link_exe
@@ -892,55 +908,16 @@ class BuildEngine:
             target = spec["target"]
             produced = build_dir / subdir / target
             if spec.get("rm_first") and produced.exists():
+                if self.recorder:
+                    self.recorder.command(["rm", "-f", "--", produced], env=self.env)
                 produced.unlink()
             cmd = ["make", target] + list(spec.get("args", []))
-            result.commands.append(f"(cd {subdir} && " + " ".join(cmd) + ")")
-            r = run_cmd(cmd, cwd=build_dir / subdir, env=self._link_env(pkg),
+            r = self.run(cmd, cwd=build_dir / subdir, env=self._link_env(pkg),
                         log_file=self.log_dir / f"{pkg.name}_post_{target}.log")
             if r.returncode != 0:
                 raise RuntimeError(f"构建后步骤失败: {subdir}/{target}")
             if spec.get("rm_first") and not produced.exists():
                 raise RuntimeError(f"重链后产物缺失: {produced}")
-
-    def _snapshot_tree(self, root: Path) -> dict:
-        """快照安装树现有文件 (用于区分本包新增了哪些文件)
-
-        多个包共用同一个 --install-dir 时, 不做快照就会把先前包的
-        产物算成本包的 (CI 实测: coremark/fio 的产物列表里出现了 lz4)。
-        """
-        snap = {}
-        if not Path(root).exists():
-            return snap
-        for p in Path(root).rglob("*"):
-            if p.is_file() and not p.is_symlink():
-                try:
-                    st = p.stat()
-                    snap[p] = (st.st_size, st.st_mtime_ns)
-                except OSError:
-                    continue
-        return snap
-
-    @staticmethod
-    def _is_elf(p: Path) -> bool:
-        """按 magic 判定 ELF, 用于排除 configure/*.py 等可执行的源码脚本"""
-        try:
-            with open(p, "rb") as f:
-                return f.read(4) == b"\x7fELF"
-        except OSError:
-            return False
-
-    def _install_declared_files(self, pkg: PackageDef, build_dir: Path, inst_dir: Path, result):
-        """执行 install_files 声明的产物拷贝 (适用于无 install 目标的项目)"""
-        for src_rel, dest_abs in pkg.install_files.items():
-            src = build_dir / src_rel
-            if not src.exists():
-                raise RuntimeError(f"install_files 源不存在: {src}")
-            dest = inst_dir / dest_abs.lstrip("/")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dest)
-            dest.chmod(0o755)
-            result.commands.append(f"install -D -m755 {src_rel} {dest_abs}")
-            info(f"  安装 {src_rel} -> {dest_abs}")
 
     def _build_cmake(self, pkg, src_path, build_dir, inst_dir, result):
         cmake_src = src_path / pkg.source_subdir if pkg.source_subdir else src_path
@@ -977,17 +954,25 @@ class BuildEngine:
                 ]
 
         cmake_args += pkg.cmake_args
-        result.commands.append(" ".join(cmake_args))
-
-        r = run_cmd(cmake_args, cwd=build_dir, env=env,
-                    log_file=self.log_dir / f"{pkg.name}_configure.log")
-        if r.returncode != 0:
-            raise RuntimeError(f"cmake configure 失败")
+        # 相同配置直接交给 CMake 的依赖检查，避免上游重新生成头文件。
+        stamp = build_dir / ".configured"
+        signature = sources.key(cmake_args, cmake_environment(env))
+        if not (stamp.exists() and stamp.read_text() == signature
+                and (build_dir / "CMakeCache.txt").exists()):
+            r = self.run(cmake_args, cwd=build_dir, env=env,
+                        log_file=self.log_dir / f"{pkg.name}_configure.log")
+            if r.returncode != 0:
+                raise RuntimeError("cmake configure 失败")
+            if (build_dir / "CMakeCache.txt").is_file():
+                stamp.write_text(signature)
+        else:
+            if self.recorder:
+                self.recorder.command(cmake_args, build_dir, env, replay_only=True)
+            info(f"复用 CMake 配置: {build_dir}")
 
         # Build
         build_cmd = ["cmake", "--build", ".", f"-j{self.jobs}"]
-        result.commands.append(" ".join(build_cmd))
-        r = run_cmd(build_cmd, cwd=build_dir, env=env,
+        r = self.run(build_cmd, cwd=build_dir, env=env,
                     log_file=self.log_dir / f"{pkg.name}_build.log")
         if r.returncode != 0:
             raise RuntimeError("cmake build 失败")
@@ -995,15 +980,13 @@ class BuildEngine:
         # Install (cmake --install 尊重 DESTDIR 环境变量, 与 autotools/make 语义一致)
         if self.install:
             install_cmd = ["cmake", "--install", "."]
-            result.commands.append(f"DESTDIR={inst_dir} " + " ".join(install_cmd))
             inst_env = dict(env, DESTDIR=str(inst_dir))
-            r = run_cmd(install_cmd, cwd=build_dir, env=inst_env,
+            r = self.run(install_cmd, cwd=build_dir, env=inst_env,
                         log_file=self.log_dir / f"{pkg.name}_install.log")
             if r.returncode != 0:
                 raise RuntimeError("cmake install 失败")
 
         # 收集产物
-        self._collect_outputs(build_dir, inst_dir, result)
 
     def _build_autotools(self, pkg, src_path, build_dir, inst_dir, result):
         """configure + make + make install
@@ -1017,8 +1000,7 @@ class BuildEngine:
         # 仓库只有 configure.ac 时先生成 configure
         if pkg.autoreconf:
             ar_cmd = ["autoreconf", "-fi"]
-            result.commands.append(" ".join(ar_cmd))
-            r = run_cmd(ar_cmd, cwd=build_dir, env=self.env,
+            r = self.run(ar_cmd, cwd=build_dir, env=self.env,
                         log_file=self.log_dir / f"{pkg.name}_autoreconf.log")
             if r.returncode != 0:
                 raise RuntimeError("autoreconf -fi 失败 (需 autoconf/automake/libtool)")
@@ -1039,21 +1021,19 @@ class BuildEngine:
                 configure_args += ["--enable-shared", "--disable-static"]
         configure_args += pkg.static_args if self.static else pkg.shared_args
         configure_args += pkg.configure_args
-        result.commands.append(" ".join(configure_args))
 
         # 可执行文件静态链接靠 LDFLAGS (configure 阶段就要就位, 否则链接检测会不一致)
         env = self._link_env(pkg)
         if self._want_static_exe(pkg):
             env = dict(env, LDFLAGS=(env.get("LDFLAGS", "") + " -static").strip())
 
-        r = run_cmd(configure_args, cwd=build_dir, env=env,
+        r = self.run(configure_args, cwd=build_dir, env=env,
                     log_file=self.log_dir / f"{pkg.name}_configure.log")
         if r.returncode != 0:
             raise RuntimeError("configure 失败")
 
         make_cmd = ["make", f"-j{self.jobs}"] + pkg.make_args
-        result.commands.append(" ".join(make_cmd))
-        r = run_cmd(make_cmd, cwd=build_dir, env=env,
+        r = self.run(make_cmd, cwd=build_dir, env=env,
                     log_file=self.log_dir / f"{pkg.name}_build.log")
         if r.returncode != 0:
             raise RuntimeError("make 失败")
@@ -1064,14 +1044,11 @@ class BuildEngine:
         if self.install:
             if pkg.has_install_target:
                 install_cmd = ["make", "install", f"DESTDIR={inst_dir}"]
-                result.commands.append(" ".join(install_cmd))
-                r = run_cmd(install_cmd, cwd=build_dir, env=env,
+                r = self.run(install_cmd, cwd=build_dir, env=env,
                             log_file=self.log_dir / f"{pkg.name}_install.log")
                 if r.returncode != 0:
                     raise RuntimeError("make install 失败")
-            self._install_declared_files(pkg, build_dir, inst_dir, result)
-
-        self._collect_outputs(build_dir, inst_dir, result)
+            artifacts.install_declared(self, pkg, build_dir, inst_dir)
 
     def _build_make(self, pkg, src_path, build_dir, inst_dir, result):
         shutil.copytree(src_path, build_dir, dirs_exist_ok=True)
@@ -1100,9 +1077,8 @@ class BuildEngine:
             ldflags = (env.get("LDFLAGS", "") + " -static").strip()
             make_cmd.append(f"LDFLAGS={ldflags}")
         make_cmd += pkg.make_args
-        result.commands.append(" ".join(make_cmd))
 
-        r = run_cmd(make_cmd, cwd=build_dir, env=env,
+        r = self.run(make_cmd, cwd=build_dir, env=env,
                     log_file=self.log_dir / f"{pkg.name}_build.log")
         if r.returncode != 0:
             raise RuntimeError("make 失败")
@@ -1115,14 +1091,11 @@ class BuildEngine:
                 # 同样的 assigns (含 BUILD_SHARED=no), 但不带 LDFLAGS=-static:
                 # install 不应再编译东西, 带上只会在链 .so 时出错
                 install_cmd = ["make", "install", f"DESTDIR={inst_dir}"] + assigns
-                result.commands.append(" ".join(install_cmd))
-                r = run_cmd(install_cmd, cwd=build_dir, env=env,
+                r = self.run(install_cmd, cwd=build_dir, env=env,
                             log_file=self.log_dir / f"{pkg.name}_install.log")
                 if r.returncode != 0:
                     raise RuntimeError("make install 失败")
-            self._install_declared_files(pkg, build_dir, inst_dir, result)
-
-        self._collect_outputs(build_dir, inst_dir, result)
+            artifacts.install_declared(self, pkg, build_dir, inst_dir)
 
     def _build_meson(self, pkg, src_path, build_dir, inst_dir, result):
         setup_cmd = ["meson", "setup", str(build_dir), str(src_path),
@@ -1135,17 +1108,24 @@ class BuildEngine:
         setup_cmd += pkg.static_args if self.static else pkg.shared_args
         env = self._link_env(pkg)
         if not self.native and self.target:
-            # 需要 meson cross file — 可由用户通过 static_args 传入 --cross-file
-            pass
-        result.commands.append(" ".join(setup_cmd))
-        r = run_cmd(setup_cmd, env=env,
+            cpu = self.target.split("-")[0]
+            cross = build_dir / "cross.ini"
+            cross.write_text(
+                f"[binaries]\nc = {env['CC']!r}\ncpp = {env['CXX']!r}\n"
+                f"ar = {env['AR']!r}\nstrip = {env['STRIP']!r}\n"
+                f"[host_machine]\nsystem = 'linux'\ncpu_family = {cpu!r}\n"
+                f"cpu = {cpu!r}\nendian = 'little'\n")
+            if self.recorder:
+                self.recorder.write("printf '%s' " + self.recorder.quote(cross.read_text()) +
+                                    " > " + self.recorder.quote(cross))
+            setup_cmd.extend(["--cross-file", str(cross)])
+        r = self.run(setup_cmd, env=env,
                     log_file=self.log_dir / f"{pkg.name}_setup.log")
         if r.returncode != 0:
             raise RuntimeError("meson setup 失败")
 
         compile_cmd = ["meson", "compile", "-C", str(build_dir), f"-j{self.jobs}"]
-        result.commands.append(" ".join(compile_cmd))
-        r = run_cmd(compile_cmd, env=env,
+        r = self.run(compile_cmd, env=env,
                     log_file=self.log_dir / f"{pkg.name}_build.log")
         if r.returncode != 0:
             raise RuntimeError("meson compile 失败")
@@ -1153,13 +1133,10 @@ class BuildEngine:
         if self.install:
             install_cmd = ["meson", "install", "-C", str(build_dir),
                            "--destdir", str(inst_dir)]
-            result.commands.append(" ".join(install_cmd))
-            r = run_cmd(install_cmd, env=env,
+            r = self.run(install_cmd, env=env,
                         log_file=self.log_dir / f"{pkg.name}_install.log")
             if r.returncode != 0:
                 raise RuntimeError("meson install 失败")
-
-        self._collect_outputs(build_dir, inst_dir, result)
 
     def _build_script(self, pkg, src_path, build_dir, inst_dir, result):
         """项目自带构建包装脚本 (如 WebKit 的 Tools/Scripts/build-jsc)
@@ -1173,66 +1150,14 @@ class BuildEngine:
 
         cmd = list(pkg.build_script)
         cmd += pkg.static_args if self.static else pkg.shared_args
-        result.commands.append(" ".join(cmd))
-        r = run_cmd(cmd, cwd=src_path, env=self._link_env(pkg),
+        r = self.run(cmd, cwd=src_path, env=self._link_env(pkg),
                     log_file=self.log_dir / f"{pkg.name}_build.log")
         if r.returncode != 0:
             raise RuntimeError(f"{pkg.name}: 构建脚本失败")
 
         # install_files 的源路径相对于源码根 (就地构建)
         if self.install:
-            self._install_declared_files(pkg, src_path, inst_dir, result)
-        self._collect_outputs(src_path, inst_dir, result)
-
-    def _collect_outputs(self, build_dir, inst_dir, result):
-        """收集产物, 记录路径/大小/sha256 (CI 发布可直接消费)
-
-        安装模式: 产物 = 本包新增到安装树的文件 (快照差异)。
-        不能直接扫 build_dir 找"看上去像可执行文件的东西": 会捐到
-        configure 等源码脚本, 以及 zlib 的 example/minigzip 等未安装的
-        测试程序 (CI 实测: 它们是动态链接的, 直接卡死静态校验)。
-        未安装模式: 取 build_dir 内的库与 ELF 可执行文件 (按 magic 判定)。
-        """
-        paths: set = set()
-        if self.install:
-            pre = getattr(self, "_inst_pre_snapshot", {})
-            for p in Path(inst_dir).rglob("*"):
-                if not p.is_file() or p.is_symlink():
-                    continue
-                try:
-                    st = p.stat()
-                except OSError:
-                    continue
-                if pre.get(p) != (st.st_size, st.st_mtime_ns):
-                    paths.add(p)
-        else:
-            for pat in ("*.a", "*.so", "*.so.*", "*.dylib"):
-                paths.update(Path(build_dir).rglob(pat))
-            for p in Path(build_dir).iterdir():
-                if p.is_file() and os.access(p, os.X_OK) and self._is_elf(p):
-                    paths.add(p)
-
-        entries = []
-        for p in sorted(paths):
-            if p.is_symlink() or not p.is_file():
-                continue
-            # 在计算清单大小和哈希前处理本包安装的 ELF 程序，跳过脚本、库和链接。
-            if (self.install and self.args.strip and p.parent.name in ("bin", "sbin")
-                    and os.access(p, os.X_OK) and self._is_elf(p)):
-                cmd = [self.env.get("STRIP", "strip"), str(p)]
-                result.commands.append(shlex.join(cmd))
-                if run_cmd(cmd, env=self.env).returncode != 0:
-                    raise RuntimeError(f"strip 失败: {p}")
-            try:
-                data = p.read_bytes()
-                entries.append({
-                    "path": str(p),
-                    "size": len(data),
-                    "sha256": hashlib.sha256(data).hexdigest(),
-                })
-            except OSError:
-                continue
-        result.outputs = entries
+            artifacts.install_declared(self, pkg, src_path, inst_dir)
 
 
 # ============================================================================
@@ -1256,13 +1181,11 @@ def _build_memtester(engine: BuildEngine, pkg, src_path, build_dir, inst_dir, re
     cmd = [engine.env["CC"], "-O2", "-DPOSIX", "-D_POSIX_C_SOURCE=200809L",
            "-D_FILE_OFFSET_BITS=64", "-DTEST_NARROW_WRITES", "-static",
            str(src_path / "memtester.c"), str(src_path / "tests.c"), "-o", "memtester"]
-    result.commands.append(shlex.join(cmd))
-    r = run_cmd(cmd, cwd=build_dir, env=engine.env, log_file=engine.log_dir / "memtester_build.log")
+    r = engine.run(cmd, cwd=build_dir, env=engine.env, log_file=engine.log_dir / "memtester_build.log")
     if r.returncode != 0:
         raise RuntimeError("memtester 编译失败")
     if engine.install:
-        engine._install_declared_files(pkg, build_dir, inst_dir, result)
-    engine._collect_outputs(build_dir, inst_dir, result)
+        artifacts.install_declared(engine, pkg, build_dir, inst_dir)
 
 
 @custom_builder("build_champsim")
@@ -1272,10 +1195,10 @@ def _build_champsim(engine: BuildEngine, pkg, src_path, build_dir, inst_dir, res
     vcpkg_sh = src_path / "vcpkg" / "bootstrap-vcpkg.sh"
     if vcpkg_sh.exists():
         step("初始化 vcpkg")
-        r = run_cmd(["bash", str(vcpkg_sh)], cwd=src_path)
+        r = engine.run(["bash", str(vcpkg_sh)], cwd=src_path)
         if r.returncode != 0:
             raise RuntimeError("vcpkg bootstrap 失败")
-        r = run_cmd([str(src_path / "vcpkg" / "vcpkg"), "install"], cwd=src_path)
+        r = engine.run([str(src_path / "vcpkg" / "vcpkg"), "install"], cwd=src_path)
         if r.returncode != 0:
             raise RuntimeError("vcpkg install 失败")
 
@@ -1285,24 +1208,39 @@ def _build_champsim(engine: BuildEngine, pkg, src_path, build_dir, inst_dir, res
         config_json = src_path / "config.json"
     if config_json.exists():
         step("ChampSim 配置")
-        r = run_cmd(["./config.sh", str(config_json)], cwd=src_path, env=engine.env,
+        r = engine.run(["./config.sh", str(config_json)], cwd=src_path, env=engine.env,
                     log_file=engine.log_dir / f"{pkg.name}_config.log")
         if r.returncode != 0:
             raise RuntimeError("ChampSim config.sh 失败")
 
     make_cmd = ["make", f"-j{engine.jobs}"]
-    result.commands.append(" ".join(make_cmd))
-    r = run_cmd(make_cmd, cwd=src_path, env=engine.env,
+    r = engine.run(make_cmd, cwd=src_path, env=engine.env,
                 log_file=engine.log_dir / f"{pkg.name}_build.log")
     if r.returncode != 0:
         raise RuntimeError("ChampSim make 失败")
+    if engine.install:
+        artifacts.install_declared(engine, pkg, src_path, inst_dir)
 
-    engine._collect_outputs(src_path, inst_dir, result)
 
 
 # ============================================================================
 # 依赖解析
 # ============================================================================
+
+# 仅加载仓库内可信的 Python 配方。
+SOURCES = {}
+CONFIGURE = {}
+for path in sorted((ROOT / "packages").glob("*/package.py")):
+    module = runpy.run_path(str(path))
+    definition = module["recipe"](PackageDef)
+    register(definition)
+    if "configure" in module:
+        CONFIGURE[definition.name] = module["configure"]
+    if "source" in module:
+        SOURCES[definition.name] = module["source"]
+    if "build" in module:
+        CUSTOM_BUILDERS[definition.custom_builder] = module["build"]
+
 
 def release_set() -> list[str]:
     """默认发布集: 标记了 release_default 的包 (保持注册顺序)"""
@@ -1371,7 +1309,7 @@ def main():
           %(prog)s --only zlib,zstd --target riscv64-linux-gnu --toolchain-dir ./cross-riscv64-linux-gnu --static
           %(prog)s --only x264,x265 --target riscv64-linux-gnu --toolchain-dir ./cross-riscv64-linux-gnu --static --no-install
           %(prog)s --only coremark --native --static
-          %(prog)s --only champsim --native
+          %(prog)s --only champsim --native --shared
           %(prog)s --only sparta,riscv-perf-model --native
           %(prog)s --only myprog --native --recipes my-recipes.json    # 配置式扩展
         """),
@@ -1384,15 +1322,16 @@ def main():
                         help="跳过指定包，支持逗号列表和重复选项；必需依赖被跳过时报错")
     parser.add_argument("--list", action="store_true", help="列出所有可用包")
     parser.add_argument("--target", default="", help="目标三元组 (例: riscv64-linux-gnu)")
-    parser.add_argument("--native", action="store_true", help="本地构建 (忽略 --target)")
+    parser.add_argument("--native", action="store_true", help="本地构建")
     parser.add_argument("--toolchain-dir", default="", help="工具链根目录")
-    parser.add_argument("--static", action="store_true", help="静态链接 (一等公民)")
-    parser.add_argument("--shared", action="store_true", help="动态链接 (默认)")
+    parser.add_argument("--static-libs", action="store_true", help="静态链接编解码库，保留动态系统库")
+    parser.add_argument("--static", action="store_true", help="静态链接 (默认)")
+    parser.add_argument("--shared", action="store_true", help="动态链接")
     parser.add_argument("--no-install", action="store_true", help="仅构建不安装")
     parser.add_argument("--strip", action="store_true", help="对安装到 bin、sbin 的 ELF 程序执行 strip")
-    parser.add_argument("--install-dir", default="", help="安装目录 (默认: sysroot 或 build/_install)")
-    parser.add_argument("--work-dir", default=".", help="工作目录 (默认: 当前目录)")
-    parser.add_argument("--download-dir", default="", help="下载目录 (默认: <work-dir>/downloads)")
+    parser.add_argument("--install-dir", default="", help="安装目录 (默认: 工作目录/install)")
+    parser.add_argument("--work-dir", default="", help="工作目录 (默认按配置隔离)")
+    parser.add_argument("--download-dir", default="", help="下载目录 (默认: crossbuild/out/cache/downloads)")
     parser.add_argument("--build-dir", default="", help="构建目录 (默认: <work-dir>/build-<target或native>)")
     parser.add_argument("--log-dir", default="", help="日志目录 (默认: <work-dir>/logs-<target或native>)")
     parser.add_argument("-j", "--jobs", type=int, default=os.environ.get("JOBS") or None,
@@ -1408,7 +1347,24 @@ def main():
     parser.add_argument("--dry-run", action="store_true",
                         help="只打印构建计划 (顺序/源码/链接方式), 不下载不构建")
 
+    parser.add_argument("--toolchain", help="configs/toolchains 下的配置名")
+    parser.add_argument("--profile", help="configs/profiles 下的配置名")
+    parser.add_argument("--verbose", action="store_true", help="实时打印阶段日志")
+    parser.add_argument("--fetch", action="store_true", help="仅获取源码和依赖包源码，跳过工具链预检")
+    parser.add_argument("--src-dir", help="复用一个包的本地源码，保留工作树修改")
+    parser.add_argument("--rebuild", action="store_true", help="在新的构建目录中重编，保留源码和缓存")
+    parser.add_argument("--v8-root", help="复用已同步、已打补丁的 V8 源码目录")
+    parser.add_argument("--march")
+    parser.add_argument("--mabi")
     args = parser.parse_args()
+    if args.only == ["v8"] and not args.target and not args.native and not args.toolchain:
+        args.target = "riscv64-linux-gnu"
+    if not (args.native or args.target or args.toolchain):
+        args.toolchain = "riscv64-gcc15"
+    try:
+        toolchain.resolve(args)
+    except (OSError, ValueError, KeyError) as exc:
+        parser.error(str(exc))
     if args.jobs is not None and args.jobs < 1:
         parser.error("-j/--jobs 必须为正整数")
 
@@ -1461,11 +1417,6 @@ def main():
     if not names:
         parser.error("未选中任何包，请检查 --only 和 --skip")
 
-    # 验证目标
-    if not args.native and not args.target:
-        error("需要指定 --target 或 --native")
-        sys.exit(1)
-
     # 依赖解析
     names = resolve_build_order(names)
     skipped_dependencies = skip_names.intersection(names)
@@ -1474,24 +1425,40 @@ def main():
     for name in names:
         if name not in PACKAGES:
             parser.error(f"依赖包未定义: {name}")
+    if args.fetch and args.rebuild:
+        parser.error("--fetch 与 --rebuild 不能组合")
+    if args.src_dir and (len(names) != 1 or args.v8_root):
+        parser.error("--src-dir 仅用于单个包，不能与 --v8-root 组合")
+    if args.src_dir and names == ["v8"]:
+        args.v8_root = args.src_dir
+    if args.static_libs and set(names) - {"x264", "x265"}:
+        parser.error("--static-libs 当前仅支持 x264 和 x265")
+    if args.v8_root and names != ["v8"]:
+        parser.error("--v8-root 仅用于单独构建 v8")
+    if "v8" in names and (names != ["v8"] or args.target != "riscv64-linux-gnu"
+                          or args.flags or args.toolchain_dir or args.cc or args.cxx):
+        parser.error("V8 单独构建，固定使用内置 Clang、riscv64-linux-gnu 和默认 ISA")
     info(f"构建顺序: {' -> '.join(names)}")
-    info(f"目标: {args.target or 'native'}, 链接: {'static' if args.static else 'shared'}")
+    info(f"目标: {args.target or 'native'}, 链接: {args.linkage}")
 
     # --dry-run: 只展示计划
     if args.dry_run:
         plan_failed = False
         print(f"\n{'包':<18} {'类型':<12} {'构建':<12} {'链接':<8} {'源码'}")
         print("-" * 96)
+        info(f"配置: {args.variant} 参数: {shlex.join(args.flags)}")
         for name in names:
             pkg = PACKAGES[name]
-            src = pkg.git_url or pkg.archive_source(os.environ)
-            if pkg.git_url:
+            src = args.src_dir or args.v8_root or pkg.git_url or pkg.archive_source(os.environ)
+            if not (args.src_dir or args.v8_root) and pkg.git_url:
                 src += f" (ref={pkg.git_ref or 'HEAD'})"
-            if (args.static and not pkg.supports_static) or (not args.static and pkg.static_only):
+            if args.fetch:
+                link = "fetch"
+            elif (args.static and not pkg.supports_static) or (not args.static and pkg.static_only):
                 link = "FAIL"
                 plan_failed = True
             else:
-                link = "static" if args.static else "shared"
+                link = args.linkage
             print(f"{name:<18} {pkg.pkg_type:<12} "
                   f"{(pkg.custom_builder or pkg.build_system):<12} {link:<8} {src}")
         print(f"\n安装: {'是' if not args.no_install else '否'}"
@@ -1503,9 +1470,44 @@ def main():
         return
 
     # 构建
-    engine = BuildEngine(args)
+    try:
+        engine = BuildEngine(args)
+    except (ValueError, OSError) as exc:
+        parser.error(str(exc))
+    with ExitStack() as locks:
+        dirs = {engine.work_dir}
+        if not args.fetch:
+            dirs.add(engine.build_base)
+        for directory in sorted(dirs):
+            lock = locks.enter_context((directory / ".build.lock").open("a"))
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                parser.error(f"目录正在构建: {directory}")
+        run_plan(parser, engine, names)
+
+
+def run_plan(parser, engine, names):
+    args = engine.args
+    if args.fetch:
+        try:
+            for name in names:
+                with sources.checkout(engine, PACKAGES[name]) as (src, _):
+                    ok(f"{name} 源码: {src}")
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
+            parser.error(str(exc))
+        return
+    try:
+        if names == ["v8"]:
+            engine.options = {"variant": args.variant}
+        else:
+            toolchain.prepare(engine)
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        parser.error(f"工具链预检失败: {exc}")
     for name in names:
         pkg = PACKAGES[name]
+        if name in CONFIGURE:
+            CONFIGURE[name](pkg, args)
         engine.build_package(pkg)
 
     # 报告

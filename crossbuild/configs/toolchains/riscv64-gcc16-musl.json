@@ -1,0 +1,4 @@
+{
+  "target": "riscv64-linux-musl",
+  "root": "gcc_162-musl_126/cross-riscv64-linux-musl"
+}

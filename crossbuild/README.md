@@ -1,0 +1,126 @@
+# Linux 交叉编译与静态链接
+
+在仓库根目录执行。需要 Python 3.9+、Bash 4.4+、Git、目标工具链和各包所用的 Make 或 CMake 等工具。下载依赖前按本机网络设置代理。框架使用仓库公共下载和 Git 缓存逻辑。
+
+## 常用命令
+
+```bash
+./crossbuild/build.py --list
+./crossbuild/build.py --only coremark --dry-run
+./crossbuild/build.py --only coremark,x264,x265 --profile rv64gc -j 32
+./crossbuild/build.py --only coremark --toolchain riscv64-clang22 --profile rv64gc
+./crossbuild/build.py --only coremark --toolchain riscv64-gcc16-musl --profile rv64gc
+./crossbuild/build.py --only coremark --toolchain aarch64-gcc15
+./crossbuild/build.py --only coremark --toolchain riscv64-gcc16 --profile rv64gcv
+./crossbuild/build.py --only coremark --toolchain riscv64-gcc16 --profile rva23u64
+./crossbuild/build.py --only x264,x265 --static-libs
+./crossbuild/build.py --only x264 --shared
+./crossbuild/build.py --only v8 --strip -j 32
+```
+
+普通包默认使用 riscv64-gcc15、RISC-V 64 Linux、完全静态链接。省略 profile 时沿用工具链和上游包的 ISA 选择。需要限定 RV64GC 时显式指定 `--profile rv64gc`。并发优先级为 `-j`、`JOBS`、CPU 数。大项目建议根据内存显式指定。
+
+已有 V8 工作树可用 `--v8-root /path/to/v8`。V8 单独构建，使用固定版本的 Clang、默认 RISC-V ISA 和系统交叉静态库。不要给 V8 传普通工具链或 ISA 参数。首次下载会同步 Chromium 依赖，需较大磁盘空间。见 [V8 独立复现](packages/v8/README.md)。
+
+## 选择工具链和 ISA
+
+使用系统工具链时，本机编译用 `--native`，交叉编译只传 `--target`，从 `PATH` 查找对应前缀的工具。
+
+```bash
+./crossbuild/build.py --only coremark --native
+./crossbuild/build.py --only coremark --target riscv64-linux-gnu
+```
+
+工具链命名采用 `<架构>-<编译器><主版本>[-<libc>]`，默认省略 glibc。小版本升级时只更新 JSON 中的安装路径。
+[toolchains](configs/toolchains) 中的 JSON 只描述目标三元组、GCC 工具链根目录和可选 LLVM 路径。相对路径从仓库根解析。LLVM 使用所选 GCC 的头文件、sysroot 和运行库。命名配置引用已安装的工具链，不自动安装。也可直接指定路径。
+
+```bash
+./crossbuild/build.py --only coremark --target riscv64-linux-gnu \
+    --toolchain-dir ./gcc_153-glibc_243/cross-riscv64-linux-gnu \
+    --march rv64gc --mabi lp64d --static
+```
+
+默认不选 profile，目录名中的 `default` 只是标签。内置的 `rv64gc`、`rv64gcv` 和 `rva23u64` 只设置 `-march`。ABI 沿用工具链默认值，可用 `--mabi` 覆盖。优化等级和调试信息由项目决定。RVA23U64 包含 RVV，默认 riscv64-gcc15 不识别该名称，请显式选择 riscv64-gcc16。
+
+[profiles](configs/profiles) 的字段均可选。命令行覆盖 profile 中的 ISA、ABI 和链接模式。目标编译器包装脚本将参数传给编译器，避免修改系统全局环境。配置的优化和调试参数优先于包内默认值。不要将目标编译器用于宿主工具。
+
+| 选项 | 行为 |
+| --- | --- |
+| `--static` | 可执行文件不得有 PT_INTERP 或 DT_NEEDED，允许静态 PIE |
+| `--static-libs` | x264、x265 静态链接编解码库，允许动态系统库 |
+| `--shared` | 请求包的动态构建方式，部分包不支持 |
+| `--strip` | 仅精简安装到 bin、sbin 的 ELF 文件 |
+| `--native` | 使用宿主编译器 |
+| `--dry-run` | 预览包、配置和路径，跳过下载、工具链检查和编译 |
+
+## 下载一次，多次编译
+
+以下命令可以按顺序运行。先准备源码，再切换工具链。预取阶段无需安装目标编译器，仍需网络和软件包自身的下载工具。
+
+```bash
+./crossbuild/build.py --only coremark,x265 --fetch
+./crossbuild/build.py --only coremark --toolchain aarch64-gcc15
+./crossbuild/build.py --only coremark --toolchain riscv64-clang22 --profile rv64gc
+./crossbuild/build.py --only x265 --profile rv64gc --rebuild
+./crossbuild/build.py --only x265 --profile rv64gc
+```
+
+- 默认归档缓存为 `crossbuild/out/cache/downloads`。用 `--download-dir` 复用已有压缩包目录。解压结果和 Git 工作树放在 `crossbuild/out/cache/sources/<包>/<源码标识>/`。工具链、ISA 和链接模式不影响源码标识。
+- 固定提交在首次获取后可离线复用。使用 HEAD、分支或标签的配方仍会检查远端。请把实验改动放在独立工作树，公共 Git 缓存检测到修改会停止。相同源码的任务会等待前一个任务释放锁。
+- CMake 和 V8 的 Ninja 可增量构建。修改 `CMAKE_PREFIX_PATH`、`CMAKE_TOOLCHAIN_FILE` 或 `CMAKE_GENERATOR` 的值会选择新的 CMake 构建目录。原路径下的工具链文件内容变更时请用 `--rebuild`。`--rebuild` 选择新构建目录，旧目录保留，后续任务使用新目录。Make、configure 和就地构建脚本每次在独立副本中构建。旧的按工具链保存的源码不会自动搬迁。
+- 复用本地修改时提供单个包的源码根目录。普通包不执行 Git 更新，非 Git 目录也可使用。CMake 直接读取外部源码，输出目录应位于源码树之外。V8 要求已同步依赖并匹配配方提交和补丁，仍在源码的 out 下写入 GN 和 Ninja 产物。
+
+```bash
+./crossbuild/build.py --only x264 --src-dir ~/projects/x264 --profile rv64gc
+./crossbuild/build.py --only v8 --src-dir ~/test_copilot/javascript/v8 --strip -j 32
+```
+
+构建前会检查外部源码与工作、构建、日志、安装、下载和清单路径是否冲突。V8 仍在源码自己的 out 目录内生成 GN 产物。公共缓存和通过 `--src-dir` 指向该缓存的任务使用同一把源码锁。不同任务若共享工作目录或构建目录，后启动的任务直接报错。要并行构建，请分别指定不同的目录。
+
+## 产物和验证
+
+默认目录为 `crossbuild/out/<工具链>-<配置>-<链接方式>-<摘要>/`。其中 `install/usr/bin` 存放可执行程序，`logs-*/build-manifest.json` 记录本次构建的命令、输入版本、ELF 信息和 SHA256。默认目录不会写入目标 sysroot。显式指定工作目录时请自行隔离不同配置。
+
+```bash
+./crossbuild/build.py --only coremark --profile rv64gc \
+    --install-dir "$PWD/crossbuild/out/demo" \
+    --manifest "$PWD/crossbuild/out/demo/manifests/rv64gc.json"
+qemu-riscv64 crossbuild/out/demo/usr/bin/coremark
+```
+
+未安装时优先收集 `install_files` 中的路径，其次按 `program` 查找，未声明时自动发现。安装时保留安装清单，显式声明程序时仅对这些程序执行目标 ELF 校验。
+
+普通 RISC-V 工具链通过目标编译器的 `__riscv_xlen` 和 `__riscv_vector` 判断位宽和向量支持。程序 ELF 只接受 EXEC 和 DYN。普通 Linux 工具链先试链接 C 程序，随后按探测结果核对 ELF 的 Machine、Class 和字节序。V8 使用专用工具链，直接检查已知 RISC-V 目标。构建后检查目标可执行 ELF 的架构、位宽、动态依赖和显式指定的 RISC-V 浮点 ABI。显式指定无 V 的 RISC-V ISA 时检查 ELF 属性是否混入 V。ELF 属性无法证明每条指令都被目标硬件支持。静态 glibc 程序如果运行时调用 dlopen，插件仍可能要求特定共享库。跨平台部署前需要验证实际工作负载。
+
+使用 `--no-install` 时仍校验配方声明的程序，包括嵌套路径。V8 的清单包含 `d8`、`snapshot_blob.bin` 和 `icudtl.dat`，只对 `d8` 校验 ELF。ChampSim 默认将 `bin/champsim` 安装为 `/usr/bin/champsim`，由上游决定链接方式，本机使用 `./crossbuild/build.py --only champsim --native --shared` 允许动态依赖，不保证产物必须动态链接。
+
+## 查看命令和独立复现
+
+默认终端打印关键命令、工作目录、编译参数、安装及 ELF 检查步骤。加 `--verbose` 可实时查看阶段输出，同时保留日志。首次调试可指定日志目录，避免查找配置摘要。
+
+```bash
+./crossbuild/build.py --only coremark --profile rv64gc --strip -j 8 \
+    --log-dir "$PWD/crossbuild/out/demo-logs" --verbose
+logs="$PWD/crossbuild/out/demo-logs/coremark"
+cat "$logs/commands.log"
+bash -x "$logs/reproduce.sh"
+```
+
+不指定 `--log-dir` 时，在对应配置的 `logs-<target>/<包名>/` 下查看。终端末尾和清单的 `inputs.reproduce` 会给出脚本路径。
+
+- `commands.log` 记录本次实际执行的构建命令，`configure.log`、`build.log`、`install.log` 等按实际阶段生成。相同日志目录下的同名文件会被下次构建覆盖。
+- `reproduce.sh` 从已准备好的本地源码开始，要求原工具链、构建工具及依赖仍可用。它内联目标编译器包装脚本、Meson 交叉文件或 GN 参数，补齐增量 CMake 本次跳过的配置步骤。无需调用 Python 构建框架。脚本检查 Git HEAD，未提交修改和外部依赖不会被打包。
+- 执行脚本前，请加载运行 `build.py` 时的基础环境，包括自定义编译参数、依赖搜索路径及代理等。脚本仅记录各命令相对基础环境的新增、修改和删除操作。工具链目录追加到当前 PATH 前端。每组变更在子 shell 中生效，命令结束后自动恢复。显式修改的变量值可能包含敏感信息，分享前请检查。
+- 每次执行脚本都会在 `TMPDIR`（默认 /tmp）创建独立目录，程序安装在该目录的 `install/` 下。V8 额外在源码的 `out/replay.*` 中全量编译。脚本打印 readelf 信息，完全静态模式还检查 INTERP 和 NEEDED。完整架构和 ABI 校验由构建框架执行。
+- 进入包构建后，即使某一步失败也会保留已记录步骤，便于重现错误。下载、工具链预检和 Git 同步不在脚本中。日志和脚本包含本机路径、构建参数及选取的构建环境变量，分享前请检查内容。
+
+## 增加软件包
+
+为普通包新增 `packages/<名称>/package.py`，用 `recipe(PackageDef)` 返回定义。可选的 `configure(pkg, args)` 调整特定包参数。复杂包可额外实现 `source(engine, pkg)` 和 `build(engine, pkg, src, work, dest, result)`。这些 Python 文件在启动时加载，只使用可信代码。选用原有后端时可参考以下配方和手动命令。
+
+- [CoreMark](packages/coremark/README.md) 使用 Make。
+- [x264](packages/x264/README.md) 使用手写 configure。
+- [x265](packages/x265/README.md) 使用 CMake。
+- [V8](packages/v8/README.md) 使用 gclient、GN 和 Ninja。
+
+旧发布集沿用 `--release --static --strip`，安装树和清单可由 CI 显式指定。离线回归测试执行 `python3 -B crossbuild/test_build.py`。

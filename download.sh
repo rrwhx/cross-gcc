@@ -123,6 +123,6 @@ download_mirrored() {
         init_network
     fi
     get_mirrors "$group" "$path" urls
-    # shellcheck disable=SC2034  # build-packages.py 读取此变量写入构建清单。
+    # shellcheck disable=SC2034  # crossbuild/build.py 读取此变量写入构建清单。
     DOWNLOAD_URL=$(download_from_urls "$dest" "${urls[@]}" "$@") || return 1
 }

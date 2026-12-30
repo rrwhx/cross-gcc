@@ -1,6 +1,6 @@
 # AGENTS.md
 
-仓库以 Bash 构建脚本为主，另有 `build-packages.py`。入口与示例见 `README.md`；参数以脚本的 `usage()` 和校验逻辑为准。
+仓库以 Bash 构建脚本为主，另有 `crossbuild/build.py`。入口与示例见 `README.md`；参数以脚本的 `usage()` 和校验逻辑为准。
 
 ## 工作边界
 

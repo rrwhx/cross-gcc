@@ -1,0 +1,4 @@
+{
+  "target": "riscv64-linux-gnu",
+  "root": "gcc_162-glibc_243/cross-riscv64-linux-gnu"
+}

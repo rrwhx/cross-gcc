@@ -5,7 +5,7 @@ on:
     branches: [main, master]
     paths:
       - 'versions.env'
-      - 'build-packages.py'
+      - 'crossbuild/**'
       - 'lib.sh'
       - 'download.sh'
       - 'mirrors.sh'
@@ -36,13 +36,16 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake python3 git curl file gzip bzip2 xz-utils
 
+      - name: Test package configuration
+        run: python3 -B crossbuild/test_build.py
+
       - name: Prepare cross toolchain
         run: bash .github/scripts/prepare-toolchain.sh "$TARGET"
 
       - name: Build packages (static)
         run: |
           dist="dist/$PACKAGE"
-          ./build-packages.py --release --static --strip \
+          ./crossbuild/build.py --release --static --strip \
             --target "$TARGET" --toolchain-dir "./cross-$TARGET" \
             --install-dir "$dist" --manifest "$dist/manifests/$TARGET.json"
           cp toolchain.txt "$dist/manifests/"
@@ -138,7 +141,7 @@ jobs:
           body: |
             ## 交叉编译的程序与库
 
-            由 `build-packages.py` 构建，ELF 程序均静态链接并执行了 `strip`，可直接放入 initramfs 或经 QEMU 运行。
+            由 `crossbuild/build.py` 构建，ELF 程序均静态链接并执行了 `strip`，可直接放入 initramfs 或经 QEMU 运行。
 
             ### 默认发布集
             - 基准和压力测试：`coremark`、`fio`、`mbw`、`stress-ng`、`memtester`

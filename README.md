@@ -25,7 +25,7 @@
 | `build-native-gcc.sh` | 构建本机 GCC/binutils 工具链 |
 | `build-native-llvm.sh` | 构建本机 LLVM/Clang 工具链 |
 | `build-target-libs.sh` | 交叉编译目标平台第三方库（zlib, zstd, lz4, snappy, jemalloc 等） |
-| `build-packages.py` | 按包配方构建目标平台或本机的第三方库和程序 |
+| `crossbuild/build.py` | 按包配方构建目标平台或本机的第三方库和程序 |
 | `build-busybox.sh` | 交叉编译 BusyBox 并生成 initramfs |
 | `build-kernel.sh` | 交叉编译 Linux 内核和模块，可导出外部模块开发环境 |
 | `build-mini-kernel.sh` | 生成最小内核配置并构建，支持仅生成配置 |
@@ -185,9 +185,11 @@ source ./versions.env
 
 #### 6. 构建静态程序发布包的安装树
 
+单包构建、工具链配置和 V8 的用法见 [crossbuild](crossbuild/README.md)。
+
 ```bash
 target=riscv64-linux-gnu
-./build-packages.py --release --static --strip \
+./crossbuild/build.py --release --static --strip \
     --target "$target" --toolchain-dir "./cross-$target" \
     --install-dir "./staging-$target" --manifest "manifests/$target.json"
 ```
@@ -212,11 +214,11 @@ target=riscv64-linux-gnu
 | `--archive` | 构建后打包为 tar.xz 并删除原目录 |
 | `--static` | 静态链接工具链自身的可执行文件，可拷贝到同架构其他机器执行 |
 
-`build-kernel.sh`、`build-busybox.sh`、`build-target-libs.sh` 和 `build-packages.py`
+`build-kernel.sh`、`build-busybox.sh`、`build-target-libs.sh` 和 `crossbuild/build.py`
 同样支持 `--download-dir`、`--build-dir`、`--log-dir`，省略时沿用各入口在工作目录下的默认布局。
 目标库与包构建均使用 `--list` 列出可用项目、`--only LIST` 选择、`--skip LIST` 排除；
 列表支持逗号分隔和重复选项，`--skip` 优先。包构建自动加入必需依赖，若依赖被排除则报错。
-例如：`./build-packages.py --only zlib,zstd --native --dry-run`。
+例如：`./crossbuild/build.py --only zlib,zstd --native --dry-run`。
 显式目录参数的相对路径以启动目录为基准。
 
 编译并发统一按命令行 `-j/--jobs` > `JOBS` 环境变量 > 自动检测的优先级设置。
@@ -289,14 +291,14 @@ export C_INCLUDE_PATH="$HOME/.local/include:$C_INCLUDE_PATH" # gdb configure 找
 
 ```bash
 CN=1 ./build-toolchain-gcc.sh --arch riscv64 --libc glibc   # 国内镜像优先
-CN=0 ./build-packages.py --native --only zlib,zstd          # 上游及海外镜像优先
+CN=0 ./crossbuild/build.py --native --only zlib,zstd          # 上游及海外镜像优先
 ```
 
 各组件的候选地址集中在 `mirrors.sh`。指定 `--mirror HOST` 或 `MIRROR=HOST` 时，
 先按该组件国内首选站的目录结构访问指定站点。下载失败或归档损坏时依次换源，
 包括另一区域的候选地址。按归档名复用缓存，临时文件通过归档格式检查后才替换原文件。
 `--help`、`--list` 和 `--dry-run` 不探测网络，预览未指定区域时显示国内首选地址。
-`build-packages.py` 的构建清单会记录本次下载成功的地址。复用归档或已解压的源码时，
+`crossbuild/build.py` 的构建清单会记录本次下载成功的地址。复用归档或已解压的源码时，
 缓存没有历史来源记录，清单中的 `source_url` 显示当前配置的首选地址。
 
 默认连接超时 10 秒（`DOWNLOAD_TIMEOUT`），curl 下载归档连续 30 秒低于 10 KiB/s 时换源。
@@ -331,7 +333,7 @@ Git 源码以 detached HEAD 保存，并记录实际提交。缓存用于减少�
 
 `build-qemu.sh` 的 `--ref` 使用相同的引用规则，命名引用默认同步远端；
 本地非 Git 源码目录仍可直接使用。
-`build-packages.py` 的 recipe 使用 `git_ref`，默认同步命名引用，不再提供额外更新开关；
+`crossbuild/build.py` 的 recipe 使用 `git_ref`，默认同步命名引用，不再提供额外更新开关；
 子模块会按父仓库记录的提交同步，构建清单记录实际 `git_commit`。
 
 源码归档沿用原有下载与源码目录。首次解压到同级临时目录，`tar` 成功后才原子移动到最终目录；
@@ -397,7 +399,7 @@ Linux 工具链提供 C、C++、汇编和 Fortran 编译器。裸机工具链使
 |------|-----------------|
 | `build-toolchain-gcc.sh`、`test-toolchain.sh` | glibc 工具链已完成构建；C/C++/Fortran 编译链接测试已通过，使用 `--run-mode none` |
 | `build-busybox.sh` | 已实测 BusyBox 1.38.0 静态编译和 cpio 打包；未测试内核启动 |
-| `build-target-libs.sh`、`build-packages.py` | 修复 zlib、lz4、zstd 的 Linux 目标系统选择；这三个库已实测。Python 入口另验证静态构建，zstd 使用上游 CMake 的共享库开关；其他包未逐一验证 |
+| `build-target-libs.sh`、`crossbuild/build.py` | 修复 zlib、lz4、zstd 的 Linux 目标系统选择；这三个库已实测。Python 入口另验证静态构建，zstd 使用上游 CMake 的共享库开关；其他包未逐一验证 |
 | `build-qemu.sh` | QEMU 11.0.0 的 riscv64 系统模拟已完整构建安装，并验证版本查询、TCG virt 机器初始化；本次未启用 libslirp，未启动 Linux 内核 |
 | `install-prerequisites.sh` | 新增 Homebrew 分支，已用替身命令验证，测试不会实际安装软件 |
 | `build-toolchain-gcc-batch.sh`、`run-build-presets.sh` | 沿用子脚本的兼容性，未跑完整架构/版本矩阵 |
