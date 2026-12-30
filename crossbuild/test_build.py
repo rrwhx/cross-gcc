@@ -1,5 +1,7 @@
 """离线回归测试，直接运行 python3 -B crossbuild/test_build.py。"""
 import fcntl
+from contextlib import nullcontext, redirect_stdout
+import io
 import json
 import os
 import runpy
@@ -13,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 import artifacts
+import build
 import replay
 import toolchain
 import sources
@@ -154,8 +157,35 @@ class CrossBuildTest(unittest.TestCase):
                 module["source"](engine, pkg)
 
     def test_champsim(self):
+        self.assertRegex(self.cli("--only", "champsim", "--native"), r"champsim\s+framework\s+\S+\s+shared")
         self.cli("--only", "champsim", "--native", "--shared")
         self.cli("--only", "champsim", "--native", "--static", success=False)
+        for force in ("--shared", "--static"):
+            self.cli("--only", "coremark,champsim", "--native", force, success=False)
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("gcc"), "需要 Linux GCC")
+    def test_mixed_linkage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name, target, output in [("coremark", "compile", "out/coremark.exe"),
+                                         ("champsim", "all", "bin/champsim")]:
+                src = root / name
+                src.mkdir()
+                (src / "main.c").write_text("int main(void) { return 0; }\n")
+                (src / "Makefile").write_text(
+                    f"{target}:\n\tmkdir -p {Path(output).parent}\n"
+                    f"\t$(CC) main.c $(LDFLAGS) -o {output}\n")
+            cmd = ["build.py", "--only", "coremark,champsim", "--native", "--work-dir", str(root / "work"),
+                   "--manifest", str(root / "results.json")]
+            def local_source(engine, pkg):
+                return nullcontext((root / pkg.name, ""))
+            with patch.object(sys, "argv", cmd), patch.object(sources, "checkout", local_source), \
+                    patch.object(sources, "CACHE", root / "cache"), redirect_stdout(io.StringIO()):
+                build.main()
+            packages = json.loads((root / "results.json").read_text())["packages"]
+            self.assertEqual([p["link_type"] for p in packages], ["static", "shared"])
+            self.assertEqual([p["inputs"]["probe"]["dynamic"] for p in packages], [False, True])
+            self.assertEqual([p["outputs"][0]["elf"]["dynamic"] for p in packages], [False, True])
 
     def test_riscv_macros(self):
         for vector in (True, False):

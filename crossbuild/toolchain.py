@@ -55,12 +55,9 @@ def resolve(a):
         raise ValueError("缺少目标三元组")
     if a.target and not re.fullmatch(r"[a-zA-Z0-9][\w.+-]*", a.target):
         raise ValueError("目标三元组无效")
-    if sum((a.static, a.static_libs, a.shared)) > 1:
-        raise ValueError("不能同时指定静态和动态链接")
-    if p.get("linkage", "static") not in ("static", "shared"):
+    if "linkage" in p and p["linkage"] not in ("static", "shared"):
         raise ValueError("linkage 必须为 static 或 shared")
-    a.static = a.static or a.static_libs or (not a.shared and p.get("linkage", "static") == "static")
-    a.linkage = "static-libs" if a.static_libs else ("static" if a.static else "shared")
+    a.linkage = a.linkage or p.get("linkage")
     a.march = a.march or p.get("march")
     a.mabi = a.mabi or p.get("mabi")
     a.flags = []
@@ -79,10 +76,14 @@ def resolve(a):
     a.llvm = t.get("llvm")
     if a.march and a.march.startswith("rv") and not a.target.startswith("riscv"):
         raise ValueError("RISC-V ISA 和目标架构不匹配")
-    identity = [a.target, a.toolchain_dir, a.llvm, a.cc, a.cxx, a.flags, a.static, a.strip]
+
+
+def set_build_paths(a, linkage):
+    # 单一链接方式沿用已有目录，混合构建使用独立工作目录。
+    identity = [a.target, a.toolchain_dir, a.llvm, a.cc, a.cxx, a.flags, linkage != "shared", a.strip]
     digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:10]
     label = f"{a.toolchain or a.target or 'native'}-{a.profile or 'default'}"
-    a.variant = f"{label}-{a.linkage}-{digest}"
+    a.variant = f"{label}-{linkage}-{digest}"
     if not a.work_dir:
         a.work_dir = str(ROOT / "out" / a.variant)
     if not a.install_dir:

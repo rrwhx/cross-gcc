@@ -9,7 +9,7 @@ crossbuild/build.py — 跨平台构建系统
   ./crossbuild/build.py --list                           # 列出所有可用包
   ./crossbuild/build.py --only x264,x265 --target riscv64-linux-gnu --static
   ./crossbuild/build.py --only zlib,zstd --target aarch64-linux-gnu --toolchain-dir ./cross-aarch64-linux-gnu
-  ./crossbuild/build.py --only champsim --native --shared                # 本地构建
+  ./crossbuild/build.py --only champsim --native                        # 本地构建
   ./crossbuild/build.py --only x264 --target riscv64-linux-gnu --no-install --static
 """
 
@@ -46,7 +46,7 @@ class BuildResult:
     package: str
     version: str
     target: str
-    link_type: str  # "static" | "shared"
+    link_type: str  # static | shared | static-libs
     source_dir: str
     build_dir: str
     install_dir: str
@@ -144,8 +144,16 @@ class PackageDef:
     release_default: bool = False
 
     @property
-    def static_only(self) -> bool:
-        return self.supports_static and not self.supports_shared
+    def default_linkage(self) -> str:
+        return "static" if self.supports_static else "shared"
+
+    def resolve_linkage(self, requested) -> str:
+        mode = requested or self.default_linkage
+        if mode == "shared" and not self.supports_shared:
+            raise ValueError(f"{self.name}: 不支持动态构建")
+        if mode != "shared" and not self.supports_static:
+            raise ValueError(f"{self.name}: 不支持静态链接")
+        return mode
 
     @property
     def archive_name(self) -> str:
@@ -641,7 +649,6 @@ class BuildEngine:
         self.log_dir = (Path(args.log_dir).resolve() if args.log_dir
                         else self.work_dir / f"logs-{self.target or 'native'}")
         self.install_dir = Path(args.install_dir).resolve() if args.install_dir else None
-        self.results: list[BuildResult] = []
 
         # 编译器设置
         self.env = os.environ.copy()
@@ -767,10 +774,6 @@ class BuildEngine:
         self.recorder = replay.Recorder(self.log_dir, result)
         result.inputs["reproduce"] = str(self.recorder.path)
         try:
-            if self.static and not pkg.supports_static:
-                raise RuntimeError(f"{pkg.name}: 不支持所请求的静态链接")
-            if not self.static and pkg.static_only:
-                raise RuntimeError(f"{pkg.name}: 仅支持静态链接，请指定 --static")
             if pkg.custom_builder and pkg.custom_builder not in CUSTOM_BUILDERS:
                 raise RuntimeError(f"{pkg.name}: 未注册自定义构建函数 '{pkg.custom_builder}'")
             # 获取源码
@@ -856,7 +859,6 @@ class BuildEngine:
             self.recorder.finish()
             self.recorder = None
             result.duration_seconds = round(time.time() - t0, 2)
-            self.results.append(result)
         return result
 
     # ------------------------------------------------------------------
@@ -1309,7 +1311,7 @@ def main():
           %(prog)s --only zlib,zstd --target riscv64-linux-gnu --toolchain-dir ./cross-riscv64-linux-gnu --static
           %(prog)s --only x264,x265 --target riscv64-linux-gnu --toolchain-dir ./cross-riscv64-linux-gnu --static --no-install
           %(prog)s --only coremark --native --static
-          %(prog)s --only champsim --native --shared
+          %(prog)s --only coremark,champsim --native
           %(prog)s --only sparta,riscv-perf-model --native
           %(prog)s --only myprog --native --recipes my-recipes.json    # 配置式扩展
         """),
@@ -1324,9 +1326,13 @@ def main():
     parser.add_argument("--target", default="", help="目标三元组 (例: riscv64-linux-gnu)")
     parser.add_argument("--native", action="store_true", help="本地构建")
     parser.add_argument("--toolchain-dir", default="", help="工具链根目录")
-    parser.add_argument("--static-libs", action="store_true", help="静态链接编解码库，保留动态系统库")
-    parser.add_argument("--static", action="store_true", help="静态链接 (默认)")
-    parser.add_argument("--shared", action="store_true", help="动态链接")
+    linkage = parser.add_argument_group("链接方式（默认按包选择，优先静态）").add_mutually_exclusive_group()
+    linkage.add_argument("--static-libs", dest="linkage", action="store_const", const="static-libs",
+                         help="静态链接编解码库，保留动态系统库")
+    linkage.add_argument("--static", dest="linkage", action="store_const", const="static",
+                         help="所有选定包必须支持静态链接")
+    linkage.add_argument("--shared", dest="linkage", action="store_const", const="shared",
+                         help="所有选定包必须支持动态构建")
     parser.add_argument("--no-install", action="store_true", help="仅构建不安装")
     parser.add_argument("--strip", action="store_true", help="对安装到 bin、sbin 的 ELF 程序执行 strip")
     parser.add_argument("--install-dir", default="", help="安装目录 (默认: 工作目录/install)")
@@ -1389,13 +1395,14 @@ def main():
 
     # --list
     if args.list:
-        print(f"\n{'包名':<18} {'类型':<12} {'版本':<12} {'构建系统':<12} {'静态':<5} {'发布':<5} {'说明'}")
-        print("-" * 96)
+        print(f"\n{'包名':<16} {'类型':<10} {'版本':<10} {'构建系统':<8} 静态  动态  默认    发布  说明")
+        print("-" * 110)
         for name, pkg in sorted(PACKAGES.items()):
             static_mark = "✓" if pkg.supports_static else "✗"
+            shared_mark = "✓" if pkg.supports_shared else "✗"
             rel_mark = "✓" if pkg.release_default else ""
             print(f"{name:<18} {pkg.pkg_type:<12} {pkg.version:<12} {pkg.build_system:<12} "
-                  f"{static_mark:<5} {rel_mark:<5} {pkg.description}")
+                  f"{static_mark:<5} {shared_mark:<5} {pkg.default_linkage:<7} {rel_mark:<5} {pkg.description}")
         print(f"\n发布集 (--release): {' '.join(release_set()) or '无'}\n")
         return
 
@@ -1431,50 +1438,57 @@ def main():
         parser.error("--src-dir 仅用于单个包，不能与 --v8-root 组合")
     if args.src_dir and names == ["v8"]:
         args.v8_root = args.src_dir
-    if args.static_libs and set(names) - {"x264", "x265"}:
+    if args.linkage == "static-libs" and set(names) - {"x264", "x265"}:
         parser.error("--static-libs 当前仅支持 x264 和 x265")
     if args.v8_root and names != ["v8"]:
         parser.error("--v8-root 仅用于单独构建 v8")
     if "v8" in names and (names != ["v8"] or args.target != "riscv64-linux-gnu"
                           or args.flags or args.toolchain_dir or args.cc or args.cxx):
         parser.error("V8 单独构建，固定使用内置 Clang、riscv64-linux-gnu 和默认 ISA")
+    # 在创建目录和预检工具链之前，统一确定各包的链接方式。预取无需链接。
+    try:
+        plan = {name: ("fetch" if args.fetch else PACKAGES[name].resolve_linkage(args.linkage))
+                for name in names}
+    except ValueError as exc:
+        parser.error(str(exc))
+    modes = list(dict.fromkeys(plan.values()))
+    mode = modes[0] if len(modes) == 1 else "mixed"
+    toolchain.set_build_paths(args, mode)
     info(f"构建顺序: {' -> '.join(names)}")
-    info(f"目标: {args.target or 'native'}, 链接: {args.linkage}")
+    info(f"目标: {args.target or 'native'}, 链接: {mode}")
 
     # --dry-run: 只展示计划
     if args.dry_run:
-        plan_failed = False
         print(f"\n{'包':<18} {'类型':<12} {'构建':<12} {'链接':<8} {'源码'}")
         print("-" * 96)
         info(f"配置: {args.variant} 参数: {shlex.join(args.flags)}")
-        for name in names:
+        for name, link in plan.items():
             pkg = PACKAGES[name]
             src = args.src_dir or args.v8_root or pkg.git_url or pkg.archive_source(os.environ)
             if not (args.src_dir or args.v8_root) and pkg.git_url:
                 src += f" (ref={pkg.git_ref or 'HEAD'})"
-            if args.fetch:
-                link = "fetch"
-            elif (args.static and not pkg.supports_static) or (not args.static and pkg.static_only):
-                link = "FAIL"
-                plan_failed = True
-            else:
-                link = args.linkage
             print(f"{name:<18} {pkg.pkg_type:<12} "
                   f"{(pkg.custom_builder or pkg.build_system):<12} {link:<8} {src}")
         print(f"\n安装: {'是' if not args.no_install else '否'}"
               f"  并行: {args.jobs or detect_cpu_count()}"
               f"  工作目录: {Path(args.work_dir).resolve()}\n")
-        if plan_failed:
-            error("构建计划包含不支持的链接方式")
-            sys.exit(1)
         return
 
     # 构建
     try:
-        engine = BuildEngine(args)
+        # 共用工作目录和清单，每种链接方式只预检一次，互不修改参数和工具链环境。
+        engines = {}
+        for link in modes:
+            options = argparse.Namespace(**vars(args))
+            options.linkage = link
+            options.static = link in ("static", "static-libs")
+            options.static_libs = link == "static-libs"
+            options.shared = link == "shared"
+            engines[link] = BuildEngine(options)
     except (ValueError, OSError) as exc:
         parser.error(str(exc))
     with ExitStack() as locks:
+        engine = engines[modes[0]]
         dirs = {engine.work_dir}
         if not args.fetch:
             dirs.add(engine.build_base)
@@ -1484,41 +1498,39 @@ def main():
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 parser.error(f"目录正在构建: {directory}")
-        run_plan(parser, engine, names)
+        manifest = Path(args.manifest) if args.manifest else engine.log_dir / "build-manifest.json"
+        run_plan(parser, engines, plan, manifest)
 
 
-def run_plan(parser, engine, names):
-    args = engine.args
-    if args.fetch:
+def run_plan(parser, engines, plan, manifest):
+    if "fetch" in engines:
+        engine = engines["fetch"]
         try:
-            for name in names:
+            for name in plan:
                 with sources.checkout(engine, PACKAGES[name]) as (src, _):
                     ok(f"{name} 源码: {src}")
         except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
             parser.error(str(exc))
         return
     try:
-        if names == ["v8"]:
-            engine.options = {"variant": args.variant}
-        else:
-            toolchain.prepare(engine)
+        for engine in engines.values():
+            if "v8" in plan:
+                engine.options = {"variant": engine.args.variant}
+            else:
+                toolchain.prepare(engine)
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(f"工具链预检失败: {exc}")
-    for name in names:
+    results = []
+    for name, link in plan.items():
+        engine = engines[link]
         pkg = PACKAGES[name]
         if name in CONFIGURE:
-            CONFIGURE[name](pkg, args)
-        engine.build_package(pkg)
+            CONFIGURE[name](pkg, engine.args)
+        results.append(engine.build_package(pkg))
 
-    # 报告
-    print_summary(engine.results)
-
-    # 保存清单
-    manifest_path = Path(args.manifest) if args.manifest else engine.log_dir / "build-manifest.json"
-    save_manifest(engine.results, manifest_path)
-
-    # 退出码
-    if not engine.results or any(not r.success for r in engine.results):
+    print_summary(results)
+    save_manifest(results, manifest)
+    if not results or any(not r.success for r in results):
         sys.exit(1)
 
 

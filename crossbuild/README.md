@@ -18,7 +18,9 @@
 ./crossbuild/build.py --only v8 --strip -j 32
 ```
 
-普通包默认使用 riscv64-gcc15、RISC-V 64 Linux、完全静态链接。省略 profile 时沿用工具链和上游包的 ISA 选择。需要限定 RV64GC 时显式指定 `--profile rv64gc`。并发优先级为 `-j`、`JOBS`、CPU 数。大项目建议根据内存显式指定。
+普通包默认使用 riscv64-gcc15，目标为 RISC-V 64 Linux。省略 profile 时沿用工具链和上游包的 ISA 选择。需要限定 RV64GC 时显式指定 `--profile rv64gc`。并发优先级为 `-j`、`JOBS`、CPU 数。大项目建议根据内存显式指定。
+
+用 `--list` 查看每个包支持的链接方式和默认值。命令行和 profile 都未指定链接方式时，支持静态链接的包默认使用 `static`，其余包使用 `shared`。例如 `./crossbuild/build.py --only coremark,champsim --native` 会静态构建 CoreMark，并允许 ChampSim 使用动态依赖。静态构建失败时不会自动切换链接方式。
 
 已有 V8 工作树可用 `--v8-root /path/to/v8`。V8 单独构建，使用固定版本的 Clang、默认 RISC-V ISA 和系统交叉静态库。不要给 V8 传普通工具链或 ISA 参数。首次下载会同步 Chromium 依赖，需较大磁盘空间。见 [V8 独立复现](packages/v8/README.md)。
 
@@ -46,9 +48,9 @@
 
 | 选项 | 行为 |
 | --- | --- |
-| `--static` | 可执行文件不得有 PT_INTERP 或 DT_NEEDED，允许静态 PIE |
+| `--static` | 所选包都必须支持静态链接，可执行文件不得有 PT_INTERP 或 DT_NEEDED，允许静态 PIE |
 | `--static-libs` | x264、x265 静态链接编解码库，允许动态系统库 |
-| `--shared` | 请求包的动态构建方式，部分包不支持 |
+| `--shared` | 所选包都必须支持动态构建方式 |
 | `--strip` | 仅精简安装到 bin、sbin 的 ELF 文件 |
 | `--native` | 使用宿主编译器 |
 | `--dry-run` | 预览包、配置和路径，跳过下载、工具链检查和编译 |
@@ -92,7 +94,7 @@ qemu-riscv64 crossbuild/out/demo/usr/bin/coremark
 
 普通 RISC-V 工具链通过目标编译器的 `__riscv_xlen` 和 `__riscv_vector` 判断位宽和向量支持。程序 ELF 只接受 EXEC 和 DYN。普通 Linux 工具链先试链接 C 程序，随后按探测结果核对 ELF 的 Machine、Class 和字节序。V8 使用专用工具链，直接检查已知 RISC-V 目标。构建后检查目标可执行 ELF 的架构、位宽、动态依赖和显式指定的 RISC-V 浮点 ABI。显式指定无 V 的 RISC-V ISA 时检查 ELF 属性是否混入 V。ELF 属性无法证明每条指令都被目标硬件支持。静态 glibc 程序如果运行时调用 dlopen，插件仍可能要求特定共享库。跨平台部署前需要验证实际工作负载。
 
-使用 `--no-install` 时仍校验配方声明的程序，包括嵌套路径。V8 的清单包含 `d8`、`snapshot_blob.bin` 和 `icudtl.dat`，只对 `d8` 校验 ELF。ChampSim 默认将 `bin/champsim` 安装为 `/usr/bin/champsim`，由上游决定链接方式，本机使用 `./crossbuild/build.py --only champsim --native --shared` 允许动态依赖，不保证产物必须动态链接。
+使用 `--no-install` 时仍校验配方声明的程序，包括嵌套路径。V8 的清单包含 `d8`、`snapshot_blob.bin` 和 `icudtl.dat`，只对 `d8` 校验 ELF。ChampSim 默认将 `bin/champsim` 安装为 `/usr/bin/champsim`，实际链接方式由上游决定。
 
 ## 查看命令和独立复现
 
