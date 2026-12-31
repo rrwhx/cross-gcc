@@ -6,7 +6,7 @@ def recipe(PackageDef):
         name="npb", version="5bc1e2c4aca0", description="NAS 并行基准 C++ 串行版 Class S",
         git_url="https://github.com/GMAP/NPB-CPP.git",
         git_ref="5bc1e2c4aca09f4ebae370b80f8f335a76e162ef",
-        supports_shared=False,
+        supports_shared=False, note="setparams 和公共对象按上游顺序串行生成",
         build_system="custom", custom_builder="build_npb", pkg_type="executable",
         install_files={f"{name}.S": f"/usr/bin/npb-{name}-S"
                        for name in ("bt", "cg", "ep", "ft", "is", "lu", "mg", "sp")},

@@ -1,5 +1,6 @@
 def recipe(PackageDef):
     return PackageDef(
+        products=("iperf3", "libiperf"),
         name="iperf3",
         version="3.22.1",
         description="网络吞吐量测试",

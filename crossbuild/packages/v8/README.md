@@ -1,14 +1,14 @@
 # V8 (d8)
 
-在仓库根目录运行。省略目标时沿用 RISC-V 64 默认值。本机 Linux 构建使用 `--native`。
+在仓库根目录运行。省略目标时在受支持的 Linux 宿主上构建本机版本。
 
 ```bash
-./crossbuild/build.py --only v8 --native --static --strip -j32
-./crossbuild/build.py --only v8 --target x86_64-linux-gnu --static --strip -j32
-./crossbuild/build.py --only v8 --target aarch64-linux-gnu --static --strip -j32
-./crossbuild/build.py --only v8 --target riscv64-linux-gnu --static --strip -j32
-./crossbuild/build.py --only v8 --toolchain riscv64-gcc16 --strip -j32
-./crossbuild/build.py --only v8 --target riscv64-linux-gnu --toolchain-dir /opt/sdk --strip -j32
+./crossbuild/build.py v8 --native --static --strip -j32
+./crossbuild/build.py v8 --target x86_64-linux-gnu --static --strip -j32
+./crossbuild/build.py v8 --target aarch64-linux-gnu --static --strip -j32
+./crossbuild/build.py v8 --target riscv64-linux-gnu --static --strip -j32
+./crossbuild/build.py v8 --toolchain riscv64-gcc16 --strip -j32
+./crossbuild/build.py v8 --target riscv64-linux-gnu --toolchain /opt/sdk --strip -j32
 ```
 
 | Linux 目标 | GN CPU | Chromium sysroot | 源码内构建目录 |
@@ -17,11 +17,11 @@
 | aarch64-linux-gnu | arm64 | arm64 | out/arm64-static |
 | riscv64-linux-gnu | riscv64 | riscv64 | out/rv64-static |
 
-三个目标共享固定版本的源码和 V8 内置 Clang、LLD。显式指定 `--toolchain` 时，按[通用规则](../../README.md)推导目标，并使用指定的 GCC 定位静态运行库。JSON 中的 `llvm` 不替换内置编译器。运行库配置单独生成 GN 构建目录，编译前用目标 sysroot 试链接。日志和清单分别记录编译器、运行库路径及 GCC 版本。
+三个目标共享固定版本的源码和 V8 内置 Clang、LLD。显式指定 `--toolchain` 时，按[通用规则](../../README.md)推导目标，并使用指定的 GCC 定位静态运行库。不接受外部 LLVM 预设。运行库配置单独生成 GN 构建目录，编译前用目标 sysroot 试链接。日志和清单分别记录编译器、运行库路径及 GCC 版本。
 
 未指定工具链目录或命名配置时，使用目标三元组对应的 GCC 查找 glibc、启动文件和 GCC 静态运行库，优先查找系统路径，再查找 PATH。本机还可回退到 gcc。在 Ubuntu x86-64 上可安装 `build-essential`、`gcc-aarch64-linux-gnu`、`libc6-dev-arm64-cross`、`gcc-riscv64-linux-gnu` 和 `libc6-dev-riscv64-cross`。首次构建各目标时需下载对应的 Chromium sysroot。
 
-可用 `--v8-root /path/to/v8` 复用已有源码，要求同级存在固定版本的 depot_tools，源码已应用当前补丁。构建清单记录实际 GN 参数。部署时请一并复制安装目录 `usr/bin/` 下的 `d8`、`icudtl.dat` 和 `snapshot_blob.bin`。`--strip` 只精简安装副本。
+可用 `--src /path/to/v8` 复用已有源码，要求同级存在固定版本的 depot_tools，源码已应用当前补丁。构建清单记录实际 GN 参数。部署时请一并复制安装目录 `usr/bin/` 下的 `d8`、`icudtl.dat` 和 `snapshot_blob.bin`。`--strip` 只精简安装副本。
 
 构建默认保留调试符号。磁盘有限时可设置 `V8_SYMBOL_LEVEL=0`，此时使用独立的构建目录。
 

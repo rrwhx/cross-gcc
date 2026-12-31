@@ -1,6 +1,3 @@
-import os
-
-
 def recipe(PackageDef):
     return PackageDef(
         name="lzbench",
@@ -21,6 +18,6 @@ def recipe(PackageDef):
 
 
 def configure(pkg, args):
-    if (args.target.split("-")[0] or os.uname().machine) == "loongarch64":
+    if args.cpu == "loongarch64":
         # 只对内置 Brotli 禁用 LoongArch 不支持的 model("small")。
         pkg.make_args.append("BROTLI_FLAGS=-Ilz+entropy/brotli/include '-Dmodel(x)='")

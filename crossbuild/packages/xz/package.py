@@ -1,5 +1,6 @@
 def recipe(PackageDef):
     return PackageDef(
+        products=("xz", "liblzma"),
         name="xz",
         version="5.8.5",
         description="XZ Utils 压缩工具和 liblzma",

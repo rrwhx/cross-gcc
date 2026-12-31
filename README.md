@@ -191,11 +191,11 @@ source ./versions.env
 ```bash
 target=riscv64-linux-gnu
 ./crossbuild/build.py --release --static --strip \
-    --target "$target" --toolchain-dir "./cross-$target" \
+    --target "$target" --toolchain "./cross-$target" \
     --install-dir "./staging-$target" --manifest "manifests/$target.json"
 ```
 
-`--release --static` 构建默认发布集，完整列表见 `./crossbuild/build.py --list`。要单独构建某些包，可将 `--release` 替换为 `--only mbw,sqlite3,zstd`。
+`--release --static` 构建默认发布集，完整列表见 `./crossbuild/build.py --list`。要单独构建某些包，可将 `--release` 替换为 `mbw sqlite3 zstd`。
 `--strip` 使用目标工具链的 strip 处理本次安装在 `bin/` 和 `sbin/` 下的 ELF 程序，
 保留静态库、脚本和符号链接。清单记录处理后的文件大小和 SHA256。
 
@@ -217,9 +217,8 @@ target=riscv64-linux-gnu
 
 `build-kernel.sh`、`build-busybox.sh`、`build-target-libs.sh` 和 `crossbuild/build.py`
 同样支持 `--download-dir`、`--build-dir`、`--log-dir`，省略时沿用各入口在工作目录下的默认布局。
-目标库与包构建均使用 `--list` 列出可用项目、`--only LIST` 选择、`--skip LIST` 排除；
-列表支持逗号分隔和重复选项，`--skip` 优先。包构建自动加入必需依赖，若依赖被排除则报错。
-例如：`./crossbuild/build.py --only zlib,zstd --native --dry-run`。
+目标库脚本用 `--only LIST` 选择项目。`crossbuild/build.py` 默认本机构建，使用空格分隔的 `包名[@版本][=源码]`，自动加入依赖。两者均支持 `--list` 和 `--skip`。
+例如 `./crossbuild/build.py zlib@1.3.1 zstd --toolchain riscv64-gcc16 --dry-run`。
 显式目录参数的相对路径以启动目录为基准。
 
 编译并发统一按命令行 `-j/--jobs` > `JOBS` 环境变量 > 自动检测的优先级设置。
@@ -292,7 +291,7 @@ export C_INCLUDE_PATH="$HOME/.local/include:$C_INCLUDE_PATH" # gdb configure 找
 
 ```bash
 CN=1 ./build-toolchain-gcc.sh --arch riscv64 --libc glibc   # 国内镜像优先
-CN=0 ./crossbuild/build.py --native --only zlib,zstd          # 上游及海外镜像优先
+CN=0 ./crossbuild/build.py zlib zstd          # 上游及海外镜像优先
 ```
 
 各组件的候选地址集中在 `mirrors.sh`。指定 `--mirror HOST` 或 `MIRROR=HOST` 时，

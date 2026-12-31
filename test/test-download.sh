@@ -33,7 +33,7 @@ grep -Eq '^mbw +.*/mbw_[0-9.]+\.orig\.tar\.gz$' "$tmp/plan"
 grep -Eq '^sqlite3 +.*/sqlite-autoconf-[0-9]+\.tar\.gz$' "$tmp/plan"
 for pkg in strace stress-ng memtester iperf3; do
     grep -Eq "^$pkg +.*static +https://" "$tmp/plan"
-    if ./crossbuild/build.py --native --only "$pkg" --shared --dry-run >/dev/null 2>&1; then
+    if ./crossbuild/build.py --native "$pkg" --shared --dry-run >/dev/null 2>&1; then
         error "$pkg 不应接受动态链接"
     fi
 done

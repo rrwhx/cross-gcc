@@ -12,6 +12,7 @@ def archive_stem(version):
 def recipe(PackageDef):
     version = "3.55.0"
     return PackageDef(
+        products=("sqlite3", "libsqlite3", "sqlite3.h"),
         name="sqlite3",
         version=version,
         description="SQLite 数据库 (库 + CLI)",

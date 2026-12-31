@@ -1,5 +1,6 @@
 def recipe(PackageDef):
     return PackageDef(
+        products=("libz-ng", "zlib-ng.h"),
         name="zlib-ng",
         version="2.3.3",
         description="zlib 高性能替代 (SIMD 优化)",

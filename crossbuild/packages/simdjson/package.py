@@ -1,4 +1,4 @@
-import artifacts
+import recipes
 
 
 def recipe(PackageDef):
@@ -13,12 +13,5 @@ def recipe(PackageDef):
 
 
 def build(engine, pkg, src, work, dest, result):
-    def run(*cmd):
-        engine.run(list(cmd), cwd=work, env=engine.env).check_returncode()
-
-    from pathlib import Path
-    driver = Path(__file__).resolve().parents[1] / "jsonbench.cpp"
-    run(engine.env["CXX"], "-O3", "-static", "-std=c++17", "-pthread", driver,
-        "-I", src / "singleheader", src / "singleheader/simdjson.cpp", "-o", pkg.name)
-    if engine.install:
-        artifacts.install_declared(engine, pkg, work, dest)
+    single = src / "singleheader"
+    recipes.json_benchmark(engine, pkg, work, dest, ["-I", single, single / "simdjson.cpp"])

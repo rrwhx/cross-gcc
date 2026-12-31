@@ -13,7 +13,7 @@ root="$package-$target"
 work="$RUNNER_TEMP/$root"
 manifest="$root/manifests/$target.json"
 
-./crossbuild/build.py --only "$package" --target "$target" --toolchain-dir "./cross-$target" \
+./crossbuild/build.py "$package" --target "$target" --toolchain "./cross-$target" \
     --strip --work-dir "$work" --manifest "$manifest" --jobs "$JOBS"
 
 version=$(jq -er --arg pkg "$package" '.packages[] | select(.package==$pkg and .success) | .version' "$manifest")

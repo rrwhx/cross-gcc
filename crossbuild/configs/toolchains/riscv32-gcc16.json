@@ -1,0 +1,5 @@
+{
+  "target": "riscv32-linux-gnu",
+  "root": "gcc_162-glibc_244/cross-riscv32-linux-gnu",
+  "fallback_root": "gcc_162-glibc_243/cross-riscv32-linux-gnu"
+}

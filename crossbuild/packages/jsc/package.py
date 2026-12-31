@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
-import sys
 
 import artifacts
 
@@ -24,14 +23,22 @@ def recipe(PackageDef):
         source_url="https://webkitgtk.org/releases/webkitgtk-{ver}.tar.xz",
         build_system="custom", custom_builder="build_jsc",
         pkg_type="executable", supports_shared=False,
+        arches=tuple(ICU), linux_only=True, glibc_only=True, job_memory_mb=4096,
+        note="需宿主 C++23 和 Ninja，预取目标 ICU 或使用 JSC_ICU_ROOT",
         install_files={"build_static/bin/jsc": "/usr/bin/jsc"},
     )
 
 
-def icu_root(engine, cpu, work, result):
+def preflight(pkg, args):
+    if os.environ.get("JSC_ICU_ROOT"):
+        root = Path(os.environ["JSC_ICU_ROOT"]).resolve(strict=True)
+        icu_lib(root, args.target or f"{args.cpu}-linux-gnu")
+
+
+def prefetch(engine, pkg):
     if engine.env.get("JSC_ICU_ROOT"):
-        return Path(engine.env["JSC_ICU_ROOT"]).resolve(strict=True)
-    version, digest = ICU[cpu]
+        return
+    version, digest = ICU[engine.args.cpu]
     name = f"libicu-dev_{version}.deb"
     url = "https://deb.debian.org/debian/pool/main/i/icu/" + name
     archive = engine.download_dir / name
@@ -39,17 +46,12 @@ def icu_root(engine, cpu, work, result):
                     "jsc-icu", HERE.parents[2] / "lib.sh", url, archive], env=engine.env, check=True)
     if hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
         raise ValueError(f"ICU 归档校验失败: {archive}")
-    result.inputs.update(icu_url=url, icu_sha256=digest)
-    engine.run(["dpkg-deb", "-x", archive, work / "icu"], env=engine.env).check_returncode()
-    return work / "icu/usr"
+    engine.icu_archive = archive
+    if engine.recorder:
+        engine.recorder.result.inputs.update(icu_url=url, icu_sha256=digest)
 
 
-def build(engine, pkg, src, work, dest, result):
-    cpu = engine.target.split("-")[0] or os.uname().machine
-    target = engine.target or f"{cpu}-linux-gnu"
-    if not sys.platform.startswith("linux") or target != f"{cpu}-linux-gnu" or cpu not in ICU:
-        raise ValueError(f"JSC 静态构建不支持 {target}")
-    root = icu_root(engine, cpu, work, result)
+def icu_lib(root, target):
     lib = root / "lib" / target
     if not lib.is_dir():
         lib = root / "lib"
@@ -57,6 +59,18 @@ def build(engine, pkg, src, work, dest, result):
     for required in [root / "include/unicode/uversion.h", *libs.values()]:
         if not required.is_file():
             raise ValueError(f"缺少目标 ICU 文件: {required}")
+    return libs
+
+
+def build(engine, pkg, src, work, dest, result):
+    cpu = engine.args.cpu
+    target = engine.target or f"{cpu}-linux-gnu"
+    if engine.env.get("JSC_ICU_ROOT"):
+        root = Path(engine.env["JSC_ICU_ROOT"]).resolve(strict=True)
+    else:
+        engine.run(["dpkg-deb", "-x", engine.icu_archive, work / "icu"], env=engine.env).check_returncode()
+        root = work / "icu/usr"
+    libs = icu_lib(root, target)
     result.inputs.update(icu_root=str(root))
     if cpu == "riscv64":
         # WebKit 强制启用了缺少指令处理的 Wasm。保留归档中的符号链接，仅修改任务副本。

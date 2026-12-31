@@ -1,4 +1,4 @@
-import artifacts
+import recipes
 
 
 def recipe(PackageDef):
@@ -13,11 +13,11 @@ def recipe(PackageDef):
 
 
 def build(engine, pkg, src, work, dest, result):
-    def run(*cmd):
-        engine.run(list(cmd), cwd=work, env=engine.env).check_returncode()
-
-    run("cp", src / "main.cpp", src / "os.hpp", src / "excllocks.hpp", src / "rwlocks.hpp", ".")
-    run("sed", "-i", "s/^#define OS  *WIN$/#define OS UNIX/", "os.hpp")
-    run(engine.env["CXX"], "-std=c++17", "-O2", "-static", "main.cpp", "-pthread", "-o", pkg.name)
-    if engine.install:
-        artifacts.install_declared(engine, pkg, work, dest)
+    files = ["main.cpp", "os.hpp", "excllocks.hpp", "rwlocks.hpp"]
+    engine.run(["cp", *(src / name for name in files), "."], cwd=work, env=engine.env).check_returncode()
+    engine.run(["sed", "-i", "s/^#define OS  *WIN$/#define OS UNIX/", "os.hpp"],
+               cwd=work, env=engine.env).check_returncode()
+    if "#define OS UNIX" not in (work / "os.hpp").read_text():
+        raise ValueError("spinlock 的 OS 宏未切换到 UNIX，请检查上游头文件")
+    recipes.program(engine, pkg, work, dest, ["-std=c++17", "-O2", "-static", "main.cpp", "-pthread"],
+                    cxx=True)

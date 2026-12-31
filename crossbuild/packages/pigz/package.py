@@ -1,4 +1,4 @@
-from pathlib import Path
+import recipes
 import shlex
 
 
@@ -19,6 +19,6 @@ def recipe(PackageDef):
 
 def configure(pkg, args):
     # 直接引用本次构建的目标 zlib，未安装时也能使用，并避免误用宿主库。
-    root = Path(args.dependency_dirs["zlib"])
+    root = recipes.zlib_build(args)
     library = shlex.quote(str(root / "libz.a")) if args.static else f"-L{shlex.quote(str(root))} -lz"
     pkg.make_args = ["pigz", f"CPPFLAGS=-I{shlex.quote(str(root))}", f"LIBS=-lm -lpthread {library}"]

@@ -3,7 +3,7 @@
 仓库根目录一键构建
 
 ```bash
-./crossbuild/build.py --only coremark --profile rv64gc -j 16
+./crossbuild/build.py coremark --toolchain riscv64-gcc16 --profile rv64gc -j 16
 ```
 
 ## 手动交叉编译

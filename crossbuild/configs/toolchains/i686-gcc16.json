@@ -1,0 +1,4 @@
+{
+  "target": "i686-linux-gnu",
+  "root": "cross-i686-linux-gnu"
+}

@@ -1,5 +1,6 @@
 def recipe(PackageDef):
     return PackageDef(
+        products=("fio",),
         name="fio",
         version="master",
         description="灵活的 I/O 压测工具",

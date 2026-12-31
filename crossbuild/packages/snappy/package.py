@@ -1,5 +1,6 @@
 def recipe(PackageDef):
     return PackageDef(
+        products=("libsnappy", "snappy.h"),
         name="snappy",
         version="1.2.2",
         description="Google 快速压缩",

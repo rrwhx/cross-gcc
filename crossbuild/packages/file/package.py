@@ -1,5 +1,6 @@
 def recipe(PackageDef):
     return PackageDef(
+        products=("file", "libmagic", "magic.mgc"),
         name="file",
         version="master",
         description="file(1) 文件类型识别 (libmagic)",
@@ -7,7 +8,7 @@ def recipe(PackageDef):
         build_system="autotools",
         pkg_type="executable",
         # 仓库只有 configure.ac, 需先 autoreconf -fi 生成 configure
-        autoreconf=True,
+        autoreconf=True, note="交叉构建时需要对应版本的宿主 file，注意安装 magic 数据",
         link_args_auto=False,
         static_args=["--disable-shared", "--enable-static"],
         shared_args=["--enable-shared"],

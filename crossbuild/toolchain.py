@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
@@ -53,24 +54,61 @@ def preset_path(config, key, quiet=False):
     return path
 
 
+def host_target():
+    """只在系统 ABI 可以确定时把显式目标识别为本机。"""
+    return sysconfig.get_config_var("MULTIARCH") or ""
+
+
+def target_identity(target):
+    # 忽略 x86_64-pc-linux-gnu 一类可选厂商字段，保留系统、libc 和 ABI。
+    machine, linux, abi = target.partition("-linux-")
+    return machine.partition("-")[0] + linux + abi if linux else target
+
+
+def directory(value, target):
+    root = Path(value).expanduser().resolve()
+    if root.name == "bin":
+        root = root.parent
+    triples = sorted(p.name[:-4] for p in (root / "bin").glob("*-gcc") if p.is_file())
+    if not target:
+        if len(triples) != 1:
+            raise ValueError(f"{root}/bin 中找到 {len(triples)} 个目标 GCC，需显式指定 --target")
+        target = triples[0]
+    elif triples and target not in triples:
+        raise ValueError(f"{root}/bin 不提供目标 {target}，可选 {', '.join(triples)}")
+    return str(root), target
+
+
 def resolve(a):
-    t = config("toolchains", a.toolchain, ("target", "root", "llvm", "fallback_root", "fallback_llvm"))
     p = config("profiles", a.profile, ("march", "mabi", "optimization", "debug", "linkage"))
-    if a.native and (a.target or t or a.toolchain_dir):
-        raise ValueError("--native 与交叉工具链冲突")
+    if a.native and (a.target or a.toolchain):
+        raise ValueError("--native 与 --target、--toolchain 互斥")
     a.llvm = None
+    a.toolchain_dir = ""
+    a.toolchain_name = ""
     if a.toolchain:
-        if a.toolchain_dir or a.cc or a.cxx or (a.target and a.target != t["target"]):
-            raise ValueError("命名工具链与手动参数冲突")
-        a.target = t["target"]
-        quiet = a.list or a.fetch
-        a.toolchain_dir = str((ROOT.parent / preset_path(t, "root", quiet)).resolve())
-        if "llvm" in t:
-            a.llvm = preset_path(t, "llvm", quiet)
-    if not a.native and not a.target:
-        raise ValueError("缺少目标三元组")
+        preset = ROOT / "configs/toolchains" / (a.toolchain + ".json")
+        if "/" in a.toolchain or (not preset.is_file() and Path(a.toolchain).expanduser().is_dir()):
+            a.toolchain_dir, a.target = directory(a.toolchain, a.target)
+        else:
+            t = config("toolchains", a.toolchain, ("target", "root", "llvm", "fallback_root", "fallback_llvm"))
+            if a.cc or a.cxx or (a.target and a.target != t["target"]):
+                raise ValueError("命名工具链与手动参数冲突")
+            a.toolchain_name = a.toolchain
+            a.target = t["target"]
+            quiet = a.list or a.fetch
+            a.toolchain_dir = str((ROOT.parent / preset_path(t, "root", quiet)).resolve())
+            if "llvm" in t:
+                a.llvm = preset_path(t, "llvm", quiet)
     if a.target and not re.fullmatch(r"[a-zA-Z0-9][\w.+-]*", a.target):
         raise ValueError("目标三元组无效")
+    a.native = not a.toolchain and (not a.target or target_identity(a.target) == target_identity(host_target()))
+    a.cpu = a.target.partition("-")[0] or os.uname().machine
+    a.compiler = a.cc or ("gcc" if a.native else a.target + "-gcc")
+    if a.llvm:
+        a.compiler = str(ROOT.parent / a.llvm / "bin/clang")
+    elif a.toolchain_dir and not a.cc:
+        a.compiler = str(Path(a.toolchain_dir) / "bin" / a.compiler)
     if "linkage" in p and p["linkage"] not in ("static", "shared"):
         raise ValueError("linkage 必须为 static 或 shared")
     a.linkage = a.linkage or p.get("linkage")
@@ -89,15 +127,15 @@ def resolve(a):
         a.flags.append("-" + p["optimization"])
     if "debug" in p:
         a.flags.append("-g" if p["debug"] else "-g0")
-    if a.march and a.march.startswith("rv") and not a.target.startswith("riscv"):
-        raise ValueError("RISC-V ISA 和目标架构不匹配")
+    if a.march and a.march.startswith("rv") and not a.cpu.startswith("riscv"):
+        raise ValueError("RISC-V ISA 和目标架构不匹配，请指定 --target riscv64-linux-gnu 或 --toolchain riscv64-gcc16")
 
 
 def set_build_paths(a, linkage):
     # 单一链接方式沿用已有目录，混合构建使用独立工作目录。
-    identity = [a.target, a.toolchain_dir, a.llvm, a.cc, a.cxx, a.flags, linkage != "shared", a.strip]
+    identity = [a.target, a.toolchain_dir, a.llvm, a.cc, a.cxx, a.flags, linkage, a.strip, a.native, a.input_key]
     digest = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:10]
-    label = f"{a.toolchain or a.target or 'native'}-{a.profile or 'default'}"
+    label = f"{a.toolchain_name or a.target or 'native'}-{a.profile or 'default'}"
     a.variant = f"{label}-{linkage}-{digest}"
     if not a.work_dir:
         a.work_dir = str(ROOT / "out" / a.variant)
@@ -177,15 +215,16 @@ def prepare(engine):
     if a.target and not a.llvm:
         triple = subprocess.check_output([env["CC"], "-dumpmachine"], env=env, text=True).strip()
         engine.options["compiler_target"] = triple
-        if triple.split("-")[0] != a.target.split("-")[0] or ("musl" in triple) != ("musl" in a.target):
+        if target_identity(triple) != target_identity(a.target):
             raise ValueError(f"编译器目标 {triple} 与 {a.target} 不符")
-        if not engine.sysroot:
+        if not engine.sysroot or not Path(engine.sysroot).is_dir():
+            engine.sysroot = None
             root = subprocess.check_output([env["CC"], "-print-sysroot"], env=env, text=True).strip()
             if root and root != "/":
                 engine.sysroot = Path(root)
     a.riscv_vector = None
-    if a.target.startswith("riscv"):
-        engine.options["riscv"] = probe_riscv(env, a.target)
+    if a.cpu.startswith("riscv"):
+        engine.options["riscv"] = probe_riscv(env, a.target or a.cpu)
         a.riscv_vector = engine.options["riscv"]["vector"]
     if "linux" not in a.target and not (a.native and os.uname().sysname == "Linux"):
         return

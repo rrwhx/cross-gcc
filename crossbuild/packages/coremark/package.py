@@ -1,5 +1,6 @@
 def recipe(PackageDef):
     return PackageDef(
+        products=("coremark",),
         name="coremark",
         version="main",
         description="EEMBC CoreMark CPU 基准测试",

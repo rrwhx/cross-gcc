@@ -10,5 +10,5 @@ def recipe(PackageDef):
         source_subdir="sparta",
         cmake_args=["-DCMAKE_BUILD_TYPE=Release"],
         pkg_type="framework",
-        dependencies=[],  # system deps: libhdf5-dev libsqlite3-dev ...
+        note="检查目标 HDF5、SQLite 开发库与宿主构建工具",
     )

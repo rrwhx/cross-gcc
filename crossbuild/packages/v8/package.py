@@ -21,7 +21,10 @@ def recipe(PackageDef):
                       git_url="https://chromium.googlesource.com/v8/v8.git",
                       git_ref="cd8e6b4aaf8c25483dcc0e1163062c6e538f6d2e",
                       build_system="custom", custom_builder="build_v8",
-                      supports_shared=False, description="静态 Linux d8（RISC-V / AArch64 / x86-64）")
+                      supports_shared=False, version_locked=True, linux_only=True, glibc_only=True,
+                      arches=tuple(t.split("-")[0] for t in TARGETS), job_memory_mb=2048,
+                      note="单独构建；预取同步 gclient，构建阶段还会安装 Chromium sysroot",
+                      description="静态 Linux d8（RISC-V / AArch64 / x86-64）")
 
 
 def host_env(root):
@@ -32,8 +35,14 @@ def host_env(root):
     return dict(env, PATH=f"{root}/depot_tools:{env['PATH']}", DEPOT_TOOLS_UPDATE="0")
 
 
+def preflight(pkg, args):
+    if args.target not in TARGETS:
+        raise ValueError(f"V8 不支持 {args.target}，支持 {', '.join(TARGETS)}")
+
+
 def source(engine, pkg):
-    existing = engine.args.v8_root
+    override = engine.args.sources.get(pkg.name)
+    existing = override.location if override else None
     src = Path(existing).resolve() if existing else engine.src_dir / "v8"
     root = src.parent
     tools = root / "depot_tools"

@@ -50,7 +50,7 @@ jobs:
         run: |
           dist="dist/$PACKAGE"
           ./crossbuild/build.py --release --static --strip \
-            --target "$TARGET" --toolchain-dir "./cross-$TARGET" \
+            --target "$TARGET" --toolchain "./cross-$TARGET" \
             --install-dir "$dist" --manifest "$dist/manifests/$TARGET.json"
           cp toolchain.txt "$dist/manifests/"
           find "$dist" -type f | sort
@@ -110,8 +110,8 @@ jobs:
           # 在宿主机上直接运行，额外构建的库不进入发布包。
           "dist/$PACKAGE/usr/bin/mbw" -n 1 1
           work="$RUNNER_TEMP/crossbuild-smoke"
-          ./crossbuild/build.py --only zlib,jemalloc --version zlib=1.3.1 \
-            --target "$TARGET" --toolchain-dir "./cross-$TARGET" --work-dir "$work"
+          ./crossbuild/build.py zlib@1.3.1 jemalloc \
+            --target "$TARGET" --toolchain "./cross-$TARGET" --work-dir "$work"
           root="$work/install/usr"
           cat > "$work/check.c" <<'EOF'
           #include <jemalloc/jemalloc.h>
@@ -245,8 +245,8 @@ jobs:
           mapfile -t packages < crossbuild/benchmarks.txt
           for pkg in "${packages[@]}"; do
             work="$RUNNER_TEMP/build/$pkg"
-            ./crossbuild/build.py --only "$pkg" --static --strip --target "$TARGET" \
-              --toolchain-dir "./cross-$TARGET" --work-dir "$work" -j "$(nproc)"
+            ./crossbuild/build.py "$pkg" --static --strip --target "$TARGET" \
+              --toolchain "./cross-$TARGET" --work-dir "$work" -j "$(nproc)"
             bash .github/scripts/package-benchmark.sh "$pkg" "$TARGET" "$work" dist
           done
       - name: 按目标架构汇集测试包

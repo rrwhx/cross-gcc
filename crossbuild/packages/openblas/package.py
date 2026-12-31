@@ -1,5 +1,6 @@
 def recipe(PackageDef):
     return PackageDef(
+        products=("libopenblas", "cblas.h"),
         name="openblas",
         version="develop",
         description="OpenBLAS 线性代数库 (含 benchmark)",
@@ -13,19 +14,17 @@ def recipe(PackageDef):
         static_args=["NO_SHARED=1"],
         # 主库构建不需 -static; benchmark 的静态链接由下面的 CFLAGS 负责
         static_link_exe=False,
-        # 主库建好后再进 benchmark/ 编 goto 目标。
-        # 注: goto 是 make 目标名, 不是文件名 —— 它会产出 172 个 *.goto 基准程序
-        # 不硬编码 LIBNAME: 它含检测到的 CPU 微架构与版本号
-        # (如 libopenblas_nehalemp-r0.3.19.dev.a), 写死会在其他架构/版本下失效;
-        # benchmark/Makefile 会从 ../Makefile.conf 读到正确的 LIBNAME。
-        # 同理不带 -m32 (那是 32 位 x86 专用, 与交叉目标无关)
-        post_build_steps=[{"dir": "benchmark", "target": "goto",
-                           "args": ["CFLAGS=-static"]}],
-        # make install 只装库与头文件, benchmark 不在其中;
-        # 挑几个典型的进安装树 (全收 172 个会把发布包撑得太大)
+        # 只编译随包安装的三项，库名与架构参数由上游 Makefile.conf 提供。
+        post_build_steps=[{"dir": "benchmark", "target": "dgemm.goto",
+                           "args": ["sgemm.goto", "daxpy.goto"]}],
         install_files={
             "benchmark/dgemm.goto": "/usr/bin/openblas-bench-dgemm",
             "benchmark/sgemm.goto": "/usr/bin/openblas-bench-sgemm",
             "benchmark/daxpy.goto": "/usr/bin/openblas-bench-daxpy",
         },
     )
+
+
+def configure(pkg, args):
+    if args.static:
+        pkg.post_build_steps[0]["args"].append("CFLAGS=-static")

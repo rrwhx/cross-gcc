@@ -27,4 +27,4 @@ tar xzf multiload-riscv64-linux-gnu.tar.gz
 | git、lzbench | 精简 Git 仅提供本地内建命令；压缩测试用 `./run.sh -elz4 FILE` |
 | tree-sitter | C 静态库和头文件，位于 `usr/lib` 和 `usr/include`，无 CLI |
 
-自行编译示例：`./crossbuild/build.py --only multichase --target riscv64-linux-gnu --static --strip`。在宿主上用 QEMU 时直接运行目标二进制，例如 `qemu-riscv64 usr/bin/multichase -m 4m -n 2`。
+自行编译示例：`./crossbuild/build.py multichase --target riscv64-linux-gnu --static --strip`。在宿主上用 QEMU 时直接运行目标二进制，例如 `qemu-riscv64 usr/bin/multichase -m 4m -n 2`。

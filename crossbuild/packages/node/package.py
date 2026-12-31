@@ -3,7 +3,6 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
-import sys
 
 import artifacts
 
@@ -16,22 +15,30 @@ def recipe(PackageDef):
         source_url="https://nodejs.org/dist/v{ver}/node-v{ver}.tar.xz",
         build_system="custom", custom_builder="build_node", copy_source=True,
         pkg_type="executable", supports_shared=False,
+        arches=tuple(CPUS), linux_only=True, job_memory_mb=2048,
+        note="需宿主 C++20 和 Ninja，LoongArch64 关闭 JIT",
         install_files={"out/Release/node": "/usr/bin/node"},
     )
 
 
-def build(engine, pkg, src, work, dest, result):
-    cpu = engine.target.split("-")[0] or os.uname().machine
-    if cpu not in CPUS or not sys.platform.startswith("linux"):
-        raise ValueError("Node.js 静态构建支持 Linux x86_64、aarch64、riscv64、loongarch64")
-    env = engine.env.copy()
+def preflight(pkg, args):
+    if args.fetch or args.dry_run:
+        return
+    args.node_host = {}
     # GYP 需要本机编译器生成并运行 Torque 等工具，不能继承目标编译器前缀。
     for key, default in (("CC", "cc"), ("CXX", "c++"), ("AR", "ar")):
         host = os.environ.get(key + "_host") or os.environ.get("HOST" + key) or default
         compiler = shutil.which(host)
         if not compiler:
             raise ValueError(f"找不到宿主工具 {host}")
-        env[key + "_host"] = compiler
+        args.node_host[key + "_host"] = compiler
+    if not shutil.which("ninja"):
+        raise ValueError("Node.js 需要宿主 Ninja")
+
+
+def build(engine, pkg, src, work, dest, result):
+    cpu = engine.args.cpu
+    env = dict(engine.env, **engine.args.node_host)
     result.inputs.update(host_cc=env["CC_host"], host_cxx=env["CXX_host"])
     if cpu == "riscv64" and pkg.version == "26.15.1":
         # GCC 内联后可能未导出 Maglev 需要的模板实例，宿主快照生成器也会链接它。

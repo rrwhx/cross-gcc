@@ -1,5 +1,6 @@
 def recipe(PackageDef):
     return PackageDef(
+        products=("zstd", "libzstd"),
         name="zstd",
         version="1.5.7",
         description="Zstandard 压缩 (库 + CLI)",

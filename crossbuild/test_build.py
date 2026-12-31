@@ -17,6 +17,7 @@ from unittest.mock import patch
 import artifacts
 import build
 import replay
+import plan
 import toolchain
 import sources
 
@@ -36,8 +37,8 @@ class CrossBuildTest(unittest.TestCase):
                 'file(APPEND "${CMAKE_BINARY_DIR}/value" "$ENV{CMAKE_PREFIX_PATH}")\n'
                 "add_executable(x265 main.c)\ninstall(TARGETS x265 DESTINATION bin)\n")
             for prefix in ("first", "second", "second"):
-                subprocess.run([ROOT / "build.py", "--native", "--shared", "--only", "x265",
-                                "--src-dir", src.parent, "--work-dir", root / "work"],
+                subprocess.run([ROOT / "build.py", "--native", "--shared", "x265",
+                                "--src", src.parent, "--work-dir", root / "work"],
                                env=dict(os.environ, CMAKE_PREFIX_PATH=prefix),
                                capture_output=True, check=True)
             values = [p.read_text() for p in (root / "work").rglob("value")]
@@ -49,8 +50,8 @@ class CrossBuildTest(unittest.TestCase):
             root = Path(tmp)
             src = root / "src"
             src.mkdir()
-            cmd = [ROOT / "build.py", "--native", "--shared", "--only", "champsim",
-                   "--src-dir", src, "--work-dir", root / "work"]
+            cmd = [ROOT / "build.py", "--native", "--shared", "champsim",
+                   "--src", src, "--work-dir", root / "work"]
             (src / "Makefile").write_text("all:\n\tmkdir -p bin\n\tcp /bin/true bin/champsim\n")
             subprocess.run(cmd, capture_output=True, check=True)
             self.assertTrue((root / "work/install/usr/bin/champsim").is_file())
@@ -96,18 +97,19 @@ class CrossBuildTest(unittest.TestCase):
         return p.stdout
 
     def test_variants(self):
-        default = self.cli("--only", "coremark", "--profile", "rv64gc")
-        self.assertIn("riscv64-gcc15-rv64gc-static-", default)
-        self.assertNotIn("-march=", self.cli("--only", "coremark"))
+        self.assertIn("目标: native", self.cli("coremark"))
+        default = self.cli("coremark", "--toolchain", "riscv64-gcc16", "--profile", "rv64gc")
+        self.assertIn("riscv64-gcc16-rv64gc-static-", default)
+        self.assertNotIn("-march=", self.cli("coremark"))
         self.assertRegex(default, r"参数: -march=rv64gc\s*\n")
-        rva = self.cli("--only", "coremark", "--toolchain", "riscv64-gcc16",
+        rva = self.cli("coremark", "--toolchain", "riscv64-gcc16",
                        "--profile", "rva23u64", "--mabi", "lp64d")
         self.assertIn("-march=rva23u64 -mabi=lp64d", rva)
-        override = self.cli("--only", "x265", "--profile", "rv64gc", "--march", "rv64gcv",
+        override = self.cli("x265", "--profile", "rv64gc", "--march", "rv64gcv",
                             "--shared", "--toolchain", "riscv64-clang22")
         self.assertIn("riscv64-clang22-rv64gc-shared-", override)
         self.assertIn("-march=rv64gcv", override)
-        self.assertIn("static-libs", self.cli("--only", "x264,x265", "--static-libs"))
+        self.assertIn("static-libs", self.cli("x264", "x265", "--static-libs"))
 
     def test_toolchain_paths(self):
         cfg = json.loads((ROOT / "configs/toolchains/riscv64-clang23.json").read_text())
@@ -127,28 +129,28 @@ class CrossBuildTest(unittest.TestCase):
                         ("--profile", "rv64gc", "--toolchain", "aarch64-gcc15"),
                         ("--static-libs",), ("--native", "--target", "riscv64-linux-gnu")]:
             with self.subTest(options=options):
-                self.cli("--only", "coremark", *options, success=False)
-        self.cli("--only", "v8", "--profile", "rv64gcv", success=False)
-        self.cli("--only", "v8", "--shared", success=False)
+                self.cli("coremark", *options, success=False)
+        self.cli("v8", "--profile", "rv64gcv", success=False)
+        self.cli("v8", "--shared", success=False)
 
     def test_v8(self):
-        self.assertIn("riscv64-linux-gnu", self.cli("--only", "v8"))
+        self.assertIn("riscv64-linux-gnu", self.cli("v8", "--target", "riscv64-linux-gnu"))
         module = runpy.run_path(str(ROOT / "packages/v8/package.py"))
         with patch("shutil.which", side_effect=AssertionError("显式工具链不应回退到系统 GCC")):
             self.assertEqual(module["runtime_gcc"]("riscv64-linux-gnu", {}, "/sdk/bin/alias-gcc"),
                              "/sdk/bin/alias-gcc")
-        self.cli("--only", "v8", "--target", "i686-linux-gnu", success=False)
-        self.assertIn("riscv64-linux-gnu", self.cli("--only", "v8", "--toolchain", "riscv64-gcc16"))
-        self.cli("--only", "v8", "--toolchain", "riscv64-gcc16-musl", success=False)
+        self.cli("v8", "--target", "i686-linux-gnu", success=False)
+        self.assertIn("riscv64-linux-gnu", self.cli("v8", "--toolchain", "riscv64-gcc16"))
+        self.cli("v8", "--toolchain", "riscv64-gcc16-musl", success=False)
         if sys.platform.startswith("linux") and os.uname().machine + "-linux-gnu" in module["TARGETS"]:
-            native = self.cli("--only", "v8", "--native")
+            native = self.cli("v8", "--native")
             self.assertIn(os.uname().machine + "-linux-gnu", native)
         with tempfile.TemporaryDirectory() as tmp:
             for filename in ("libgcc.a", "libgcc_eh.a", "libc.a", "crt1.o"):
                 (Path(tmp) / filename).touch()
             for arch, cpu in (("x86_64", "x64"), ("aarch64", "arm64"), ("riscv64", "riscv64")):
                 target = arch + "-linux-gnu"
-                self.assertIn("build_v8", self.cli("--only", "v8", "--target", target))
+                self.assertIn("build_v8", self.cli("v8", "--target", target))
                 def locate(cmd, **kwargs):
                     return str(Path(tmp) / cmd[1].split("=")[1])
                 with patch("subprocess.check_output", locate):
@@ -162,18 +164,18 @@ class CrossBuildTest(unittest.TestCase):
         self.assertTrue({"node", "jsc", "v8"}.isdisjoint(build.release_set()))
         for pkg in ("node", "jsc", "v8"):
             self.assertEqual(build.PACKAGES[pkg].default_linkage, "static")
-            self.cli("--only", pkg, "--shared", success=False)
+            self.cli(pkg, "--shared", success=False)
         for target in ("x86_64", "aarch64", "riscv64", "loongarch64"):
-            self.cli("--only", "node,jsc", "--target", target + "-linux-gnu")
-        self.cli("--only", "v8", "--target", "loongarch64-linux-gnu", success=False)
-        self.cli("--only", "v8,node", success=False)
+            self.cli("node", "jsc", "--target", target + "-linux-gnu")
+        self.cli("v8", "--target", "loongarch64-linux-gnu", success=False)
+        self.cli("v8", "node", success=False)
 
     def test_v8_cache_guards(self):
         module = runpy.run_path(str(ROOT / "packages/v8/package.py"))
         pkg = module["recipe"](SimpleNamespace)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            engine = SimpleNamespace(src_dir=root, args=SimpleNamespace(v8_root=None))
+            engine = SimpleNamespace(src_dir=root, args=SimpleNamespace(sources={}))
             tools = root / "depot_tools"
             src = root / "v8"
             def git(repo, *args):
@@ -201,11 +203,11 @@ class CrossBuildTest(unittest.TestCase):
                 module["source"](engine, pkg)
 
     def test_champsim(self):
-        self.assertRegex(self.cli("--only", "champsim", "--native"), r"champsim\s+framework\s+\S+\s+shared")
-        self.cli("--only", "champsim", "--native", "--shared")
-        self.cli("--only", "champsim", "--native", "--static", success=False)
+        self.assertRegex(self.cli("champsim", "--native"), r"champsim\s+framework\s+\S+\s+build_champsim\s+shared")
+        self.cli("champsim", "--native", "--shared")
+        self.cli("champsim", "--native", "--static", success=False)
         for force in ("--shared", "--static"):
-            self.cli("--only", "coremark,champsim", "--native", force, success=False)
+            self.cli("coremark", "champsim", "--native", force, success=False)
 
     @unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("gcc"), "需要 Linux GCC")
     def test_mixed_linkage(self):
@@ -219,7 +221,7 @@ class CrossBuildTest(unittest.TestCase):
                 (src / "Makefile").write_text(
                     f"{target}:\n\tmkdir -p {Path(output).parent}\n"
                     f"\t$(CC) main.c $(LDFLAGS) -o {output}\n")
-            cmd = ["build.py", "--only", "coremark,champsim", "--native", "--work-dir", str(root / "work"),
+            cmd = ["build.py", "coremark", "champsim", "--native", "--work-dir", str(root / "work"),
                    "--manifest", str(root / "results.json")]
             def local_source(engine, pkg):
                 return nullcontext((root / pkg.name, ""))
@@ -273,14 +275,14 @@ class CrossBuildTest(unittest.TestCase):
             if pkg.git_url:
                 self.assertRegex(pkg.git_ref, r"^[a-f0-9]{40}$")
         for arch in ("x86_64", "aarch64", "riscv64"):
-            self.cli("--only", ",".join(names), "--static", "--target", arch + "-linux-gnu")
+            self.cli("--benchmarks", "--static", "--target", arch + "-linux-gnu")
 
     def test_compression_recipes(self):
         tools = {"gzip", "bzip2", "xz", "libdeflate", "brotli", "pigz"}
         self.assertTrue(tools.issubset(build.release_set()))
         self.assertTrue({"7zip", "lzbench"}.isdisjoint(build.release_set()))
-        self.assertEqual(build.resolve_build_order(["pigz", "zlib"]), ["zlib", "pigz"])
-        self.cli("--only", "pigz", "--skip", "zlib", success=False)
+        self.assertEqual(plan.order(["pigz", "zlib"], build.PACKAGES), ["zlib", "pigz"])
+        self.cli("pigz", "--skip", "zlib", success=False)
         for name in tools | {"7zip", "lzbench"}:
             pkg = build.PACKAGES[name]
             self.assertEqual(pkg.default_linkage, "static")
@@ -307,38 +309,69 @@ class CrossBuildTest(unittest.TestCase):
             self.assertEqual(entries[0]["sha256"], entries[1]["sha256"])
 
     def test_source_options(self):
-        self.cli("--only", "x264,x265", "--src-dir", ".", success=False)
-        self.cli("--only", "x264", "--rebuild", "--fetch", success=False)
+        self.cli("x264", "x265", "--src", ".", success=False)
+        self.cli("x264", "--rebuild", "--fetch", success=False)
         with tempfile.TemporaryDirectory() as temp:
             src = Path(temp) / "local"
             src.mkdir()
             (src / "local.txt").write_text("work")
             output = subprocess.check_output([
-                ROOT / "build.py", "--only", "coremark", "--src-dir", src,
+                ROOT / "build.py", "coremark", "--src", src,
                 "--target", "missing-linux-gnu", "--fetch", "--work-dir", Path(temp) / "build"
             ], text=True)
             self.assertIn(str(src), output)
             self.assertEqual([f.name for f in src.iterdir()], ["local.txt"])
 
-    def test_version_overrides(self):
-        overrides = build.version_overrides([
-            "zlib=1.3.1", "sqlite3=3.54.1", "iperf3=3.21", "coremark=git", "fio=git:foo/bar"])
-        self.assertEqual(overrides["zlib"].archive_name, "zlib-1.3.1.tar.xz")
-        self.assertEqual(overrides["sqlite3"].archive_name, "sqlite-autoconf-3540100.tar.gz")
-        self.assertEqual(overrides["iperf3"].archive_name, "iperf-3.21.tar.gz")
-        self.assertEqual(overrides["fio"].git_ref, "foo/bar")
-        self.assertEqual(overrides["coremark"].git_ref, "")
-        self.assertTrue(build.PACKAGES["coremark"].git_ref)
-        self.assertTrue(overrides["zlib"].release_default)
+    def test_package_plan(self):
+        def request(*packages, versions=(), src=()):
+            args = SimpleNamespace(packages=packages, version=versions, src=src, release=False,
+                                   benchmarks=False, all=False, skip=[])
+            return plan.requests(args, build.PACKAGES, [])[0]
+        url = "https://example.org/x@2.tar.xz?q=a=b,c"
+        local = request("pigz=./pigz", versions=["zlib=1.3.1"])
+        self.assertEqual(list(local), ["zlib", "pigz"])
+        self.assertEqual(local["zlib"].version, "1.3.1")
+        self.assertEqual(local["pigz"].src, "./pigz")
+        self.assertEqual(request("pigz", src=[url])["pigz"].src, url)
+        self.assertEqual(request("zlib@1.3.1=" + url)["zlib"].src, url)
+        self.assertEqual(request("zlib", versions=["1.3.1"])["zlib"].version, "1.3.1")
+        for packages, versions in [(("zlib", "xz"), ["1"]), (("zlib@1",), ["2"]),
+                                   (("zlib",), ["pigz=2"]), (("unknown",), [])]:
+            with self.assertRaises(ValueError):
+                request(*packages, versions=versions)
+        pair = {"a": SimpleNamespace(dependencies=["b"]), "b": SimpleNamespace(dependencies=["a"])}
+        with self.assertRaisesRegex(ValueError, "a -> b -> a"):
+            plan.order(["a"], pair)
 
-    def test_invalid_versions(self):
-        for values in (["zlib"], ["zlib="], ["missing=2"], ["zlib=git"], ["zlib=../1"],
-                       ["fio=3.40"], ["fio=git:"], ["fio=git:bad..ref"], ["v8=git"],
-                       ["sqlite3=123"], ["zlib=1", "zlib=2"]):
-            with self.subTest(values=values), self.assertRaises(ValueError):
-                build.version_overrides(values)
-        self.cli("--only", "coremark", "--version", "zlib=1.3.1", success=False)
-        self.cli("--only", "coremark", "--version", "coremark=git", "--src-dir", ".", success=False)
+    def test_version_overrides(self):
+        for name, version, filename in (("zlib", "1.3.1", "zlib-1.3.1.tar.xz"),
+                                        ("sqlite3", "3.54.1", "sqlite-autoconf-3540100.tar.gz"),
+                                        ("iperf3", "3.21", "iperf-3.21.tar.gz")):
+            pkg = sources.override(build.PACKAGES[name], version, None, build.ARCHIVE_STEMS.get(name))
+            self.assertEqual(pkg.archive_name, filename)
+        self.assertEqual(sources.override(build.PACKAGES["fio"], "git:foo/bar", None).git_ref, "foo/bar")
+        self.assertFalse(sources.override(build.PACKAGES["coremark"], "git", None).git_ref)
+        self.assertTrue(build.PACKAGES["coremark"].git_ref)
+        for spec in ("zlib@", "zlib@git", "zlib@../1", "fio@3.40", "fio@git:",
+                     "fio@git:bad..ref", "v8@git", "sqlite3@123", "coremark@git=."):
+            self.cli(spec, success=False)
+        self.cli("python", "python-dynamic", success=False)
+        self.cli("python-dynamic", "--toolchain", "riscv64-gcc16-musl", success=False)
+        self.cli("jsc", "--target", "i686-linux-gnu", success=False)
+
+    def test_toolchain_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            (root / "bin/riscv64-linux-gnu-gcc").touch()
+            for folder in (root, root / "bin"):
+                self.assertEqual(toolchain.directory(str(folder), ""), (str(root), "riscv64-linux-gnu"))
+            (root / "bin/aarch64-linux-gnu-gcc").touch()
+            with self.assertRaises(ValueError):
+                toolchain.directory(str(root), "")
+        heavy = build.PACKAGES["jsc"]
+        self.assertEqual(plan.jobs_for(heavy, 32, 2, 1024), 32)
+        self.assertEqual(plan.jobs_for(heavy, None, 8, 1024), 1)
 
     def test_build_area(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -363,8 +396,8 @@ class CrossBuildTest(unittest.TestCase):
                          "--download-dir", "--work-dir"):
                 with self.subTest(flag=flag):
                     path = alias / "cc" if flag == "--manifest" else alias
-                    result = subprocess.run([ROOT / "build.py", "--native", "--only", "coremark",
-                                             "--march", "x86-64", "--src-dir", src,
+                    result = subprocess.run([ROOT / "build.py", "--native", "coremark",
+                                             "--march", "x86-64", "--src", src,
                                              "--work-dir", base / "out", flag, path],
                                             capture_output=True, text=True)
                     self.assertNotEqual(result.returncode, 0)
@@ -379,7 +412,7 @@ class CrossBuildTest(unittest.TestCase):
             shared.mkdir()
             with (shared / ".build.lock").open("a") as f:
                 fcntl.flock(f, fcntl.LOCK_EX)
-                result = subprocess.run([ROOT / "build.py", "--only", "x264", "--native",
+                result = subprocess.run([ROOT / "build.py", "x264", "--native",
                                          "--work-dir", Path(tmp) / "other", "--build-dir", shared],
                                         capture_output=True, text=True, timeout=10)
                 self.assertNotEqual(result.returncode, 0)
@@ -388,7 +421,7 @@ class CrossBuildTest(unittest.TestCase):
 
     def test_checkout_alias(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(sources, "CACHE", Path(tmp)):
-            args = SimpleNamespace(src_dir=None, v8_root=None)
+            args = SimpleNamespace(sources={})
             engine = SimpleNamespace(args=args)
             pkg = SimpleNamespace(name="demo", git_url="example", git_ref="main",
                                   git_recursive=False, source_url="", archive_name="", version="1")
@@ -401,7 +434,7 @@ class CrossBuildTest(unittest.TestCase):
                 alias = Path(tmp) / "alias"
                 alias.symlink_to(src)
                 self.assertEqual(sources.lock_path(alias), sources.lock_path(src))
-            args.src_dir = alias
+            args.sources["demo"] = sources.parse(str(alias))
             with sources.checkout(engine, pkg):
                 with sources.lock_path(src).open("a") as lock:
                     with self.assertRaises(BlockingIOError):
@@ -439,8 +472,8 @@ class CrossBuildTest(unittest.TestCase):
                                      ("true", "缺少声明产物")]:
                 script.write_text("#!/bin/sh\nmkdir -p build_static/bin\n" + command + "\n")
                 script.chmod(0o755)
-                result = subprocess.run([ROOT / "build.py", "--native", "--only", "nested", "--recipes", recipe,
-                                         "--src-dir", src, "--no-install", "--static",
+                result = subprocess.run([ROOT / "build.py", "--native", "nested", "--recipes", recipe,
+                                         "--src", src, "--no-install", "--static",
                                          "--work-dir", Path(tmp) / "work"],
                                         capture_output=True, text=True)
                 if message is None:
@@ -477,8 +510,8 @@ class CrossBuildTest(unittest.TestCase):
             (src / "Makefile").write_text(
                 "compile:\n\t@test -z \"$${C_INCLUDE_PATH+x}\"\n\t@echo logs-visible\n\tmkdir -p out\n"
                 "\t$(CC) main.c -static -o out/coremark.exe\n")
-            cmd = [ROOT / "build.py", "--only", "coremark", "--native", "--static",
-                   "--src-dir", src, "--strip", "--work-dir", root / "work",
+            cmd = [ROOT / "build.py", "coremark", "--native", "--static",
+                   "--src", src, "--strip", "--work-dir", root / "work",
                    "--log-dir", root / "logs"]
             env = dict(os.environ, TMPDIR=tmp, CPATH=str(include), UNUSED_SECRET="not-in-replay-1234")
             env.pop("C_INCLUDE_PATH", None)

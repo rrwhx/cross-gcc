@@ -1,4 +1,5 @@
 import artifacts
+import recipes
 
 
 def recipe(PackageDef):
@@ -16,11 +17,14 @@ def build(engine, pkg, src, work, dest, result):
     def run(*cmd):
         engine.run(list(cmd), cwd=work, env=engine.env).check_returncode()
 
-    if not engine.install:
-        raise ValueError("Git 需要安装 zlib 后才能链接")
+    # Git 要求 include/lib 两个子目录，使用本次 zlib 构建的独立前缀。
+    zlib = recipes.zlib_build(engine.args)
+    run("mkdir", "-p", "deps/include", "deps/lib")
+    run("cp", zlib / "zlib.h", zlib / "zconf.h", "deps/include/")
+    run("cp", zlib / "libz.a", "deps/lib/")
     run("cp", "-R", src, "suite")
     run("make", "-C", "suite", f"-j{engine.jobs}", "git", "CC=" + engine.env["CC"],
-        "AR=" + engine.env.get("AR", "ar"), "ZLIB_PATH=" + str(dest / "usr"),
+        "AR=" + engine.env.get("AR", "ar"), "ZLIB_PATH=" + str(work / "deps"),
         "prefix=/usr", "LDFLAGS=-static", "NO_CURL=1", "NO_EXPAT=1", "NO_GETTEXT=1",
         "NO_PERL=1", "NO_PYTHON=1", "NO_TCLTK=1", "NO_OPENSSL=1", "NO_ICONV=1",
         "NO_REGEX=1", "NO_LIBPCRE=1")

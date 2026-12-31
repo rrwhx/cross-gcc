@@ -1,0 +1,5 @@
+{
+  "target": "loongarch64-linux-gnu",
+  "root": "gcc_162-glibc_244/cross-loongarch64-linux-gnu",
+  "fallback_root": "gcc_162-glibc_243/cross-loongarch64-linux-gnu"
+}

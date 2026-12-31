@@ -3,7 +3,7 @@
 仓库根目录一键构建
 
 ```bash
-./crossbuild/build.py --only x265 --profile rv64gc -j 16
+./crossbuild/build.py x265 --toolchain riscv64-gcc16 --profile rv64gc -j 16
 ```
 
 ## 手动交叉编译

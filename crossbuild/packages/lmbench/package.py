@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import artifacts
 
 
@@ -22,11 +24,7 @@ def build(engine, pkg, src, work, dest, result):
     # 仅在构建副本中去掉未使用的 SunRPC 头文件和声明。
     run("sed", "-i", "-e", "/^#define PORTMAP/d", "-e", "/^#include.*rpc\\//d",
         "-e", "/^extern char .*rpc_xact/d", "bench/bench.h")
-    cc = [engine.env["CC"], "-O2", "-std=gnu99", "-DHAVE_SCHED_SETAFFINITY"]
-    objects = ("lib_mem", "lib_timing", "lib_stats", "lib_sched", "lib_debug", "getopt")
-    run(*cc, "-c", *(f"bench/{item}.c" for item in objects))
-    for name in pkg.install_files:
-        run(*cc, "-static", f"bench/{name}.c", *(item + ".o" for item in objects),
-            "-lm", "-o", name)
+    run("make", "-f", Path(__file__).with_name("bench.mk"), f"-j{engine.jobs}",
+        "CC=" + engine.env["CC"], *pkg.install_files)
     if engine.install:
         artifacts.install_declared(engine, pkg, work, dest)

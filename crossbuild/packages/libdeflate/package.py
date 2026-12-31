@@ -1,5 +1,6 @@
 def recipe(PackageDef):
     return PackageDef(
+        products=("libdeflate-gzip", "libdeflate-gunzip", "libdeflate"),
         name="libdeflate",
         version="1.27",
         description="DEFLATE 压缩库及 libdeflate-gzip",

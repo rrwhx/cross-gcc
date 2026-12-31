@@ -3,6 +3,7 @@ import os
 
 def recipe(PackageDef):
     return PackageDef(
+        products=("brotli", "libbrotlienc", "libbrotlidec", "libbrotlicommon"),
         name="brotli",
         version="1.2.1",
         description="Brotli 压缩工具和编解码库",
@@ -15,7 +16,7 @@ def recipe(PackageDef):
 
 
 def configure(pkg, args):
-    if (args.target.split("-")[0] or os.uname().machine) == "loongarch64":
+    if args.cpu == "loongarch64":
         # LoongArch GCC 支持 model 属性，但不接受 Brotli 使用的 "small"。
         flags = os.environ.get("CFLAGS", "")
         pkg.env_extra["CFLAGS"] = f"{flags} '-Dmodel(x)='".strip()

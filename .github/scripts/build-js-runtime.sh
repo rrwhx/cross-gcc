@@ -16,12 +16,12 @@ stage="$PWD/js-stage"
 manifest="$stage/manifests/$runtime.json"
 bin="$stage/usr/bin"
 if [[ "${JS_CACHE_HIT:-false}" != true ]]; then
-    args=(--only "$runtime" --target "$target" --static --strip
+    args=("$runtime" --target "$target" --static --strip
           --install-dir "$stage" --manifest "$manifest" --jobs "${JS_JOBS:-4}")
     if [[ $runtime == v8 ]]; then
         export V8_SYMBOL_LEVEL=0
     else
-        args+=(--toolchain-dir "$PWD/cross-$target")
+        args+=(--toolchain "$PWD/cross-$target")
     fi
     ./crossbuild/build.py "${args[@]}"
     src=$(jq -er '.packages[0].source_dir' "$manifest")

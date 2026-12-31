@@ -20,20 +20,20 @@ def recipe(PackageDef):
         name="python", version="3.15.3", description="静态 CPython 解释器和标准库",
         source_url="https://www.python.org/ftp/python/{ver}/Python-{ver}.tar.xz",
         build_system="custom", custom_builder="build_python", pkg_type="executable",
-        program="python3", supports_shared=False,
+        program="python3", supports_shared=False, linux_only=True,
+        note="同时预取 tzdata，安装 Python.h、pyconfig.h 和 python3-config",
         install_files={"bin/python3": "/usr/bin/python3", "bin/python3-config": "/usr/bin/python3-config"},
         dependencies=["zlib", "bzip2", "xz", "zstd", "sqlite3", "libffi", "openssl"],
     )
 
 
-def source(engine, pkg):
+def prefetch(engine, pkg):
     # 与 CPython 一同预取，构建和重放都只读取已缓存的 wheel。
     wheel = engine.download_dir / TZDATA_WHEEL
     tzdata = type(pkg)(name="tzdata", version=TZDATA_VERSION, source_url=TZDATA_URL)
     tzdata.archive_source(engine.env, wheel)
     if hashlib.sha256(wheel.read_bytes()).hexdigest() != TZDATA_SHA256:
         raise RuntimeError(f"tzdata wheel 摘要不匹配，请检查下载缓存: {wheel}")
-    return engine._download_tar(pkg)
 
 
 def dependency_prefix(engine, work, dest):
@@ -70,19 +70,21 @@ def install_runtime(engine, pkg, work, dest):
                 pkg.install_files[rel] = f"/usr/{rel}"
 
 
-def build(engine, pkg, src, work, dest, result):
-    if not sys.platform.startswith("linux") or (engine.target and "-linux-" not in engine.target):
-        raise ValueError("Python 配方需要 Linux 宿主和目标")
-    dynamic = not engine.static
-    if dynamic and "musl" in (engine.target or ""):
-        raise ValueError("python-dynamic 需要 glibc 工具链")
-    if engine.install and (dest / "usr/bin/python3").exists():
-        if dynamic != (dest / "usr/lib/python-runtime/python3").is_file():
+def preflight(pkg, args):
+    if args.no_install or args.fetch:
+        return
+    usr = Path(args.install_dir) / "usr"
+    if (usr / "bin/python3").exists():
+        if (pkg.name == "python-dynamic") != (usr / "lib/python-runtime/python3").is_file():
             raise ValueError("静态版和动态版共用 usr/bin/python3，请分别指定 --install-dir")
+    old_zip = usr / "lib" / ("python" + "".join(pkg.version.split(".")[:2]) + ".zip")
+    if old_zip.exists():
+        raise ValueError(f"旧标准库 {old_zip} 会优先加载，请移走它或使用新的 --install-dir")
+
+
+def build(engine, pkg, src, work, dest, result):
+    dynamic = not engine.static
     pyver = ".".join(pkg.version.split(".")[:2])
-    old_zip = dest / "usr/lib" / f"python{pyver.replace('.', '')}.zip"
-    if engine.install and old_zip.exists():
-        raise RuntimeError(f"旧标准库 {old_zip} 会优先于新版目录加载，请移走它或使用新的 --install-dir")
     prefix = dependency_prefix(engine, work, dest)
     config = [str(src / "configure"), "--disable-shared", "--disable-test-modules", "--without-ensurepip"]
     make = ["make", f"-j{engine.jobs}"]
@@ -93,7 +95,7 @@ def build(engine, pkg, src, work, dest, result):
 
     # 交叉构建需要相同主次版本的本机 Python 生成冻结模块，直接使用同一份源码。
     host = work / "host"
-    host.mkdir()
+    engine.run(["mkdir", "-p", host], env=engine.env).check_returncode()
     host_env = os.environ.copy()
     for key in ("CC", "CXX", "AR", "LD", "RANLIB", "STRIP", "CFLAGS", "CXXFLAGS", "CPPFLAGS", "LDFLAGS"):
         host_env.pop(key, None)
@@ -103,9 +105,13 @@ def build(engine, pkg, src, work, dest, result):
     run("host_build", [*make, "python", "sharedmods"], host, host_env)
 
     target = work / "target"
-    target.mkdir()
+    engine.run(["mkdir", "-p", target], env=engine.env).check_returncode()
     env = dict(engine.env, MODULE_BUILDTYPE="static", ac_cv_file__dev_ptmx="yes",
                ac_cv_file__dev_ptc="no", ac_cv_buggy_getaddrinfo="no", LIBSQLITE3_LIBS="-lsqlite3 -lm")
+    if dynamic and engine.native:
+        # 避免构建机额外安装的开发包使解释器意外依赖未随包提供的共享库。
+        for module in ("_curses", "_curses_panel", "_uuid", "_dbm", "_gdbm", "_tkinter"):
+            env["py_cv_module_" + module] = "n/a"
     env["CPPFLAGS"] = f"-I{shlex.quote(str(prefix / 'include'))} " + env.get("CPPFLAGS", "")
     lib = prefix / "lib"
     multiarch = lib / (engine.target or f"{os.uname().machine}-linux-gnu")

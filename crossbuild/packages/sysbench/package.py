@@ -8,5 +8,6 @@ def recipe(PackageDef):
         configure_args=["--without-mysql", "--without-pgsql"],
         static_env={"CFLAGS": "-O2 -std=gnu99 -fcommon"},
         make_args=["LDFLAGS=-all-static"], supports_shared=False,
+        note="按经典 0.4 系列配置，其他系列的构建参数可能不同",
         has_install_target=False, install_files={"sysbench/sysbench": "/usr/bin/sysbench"},
     )

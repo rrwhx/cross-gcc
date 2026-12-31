@@ -1,5 +1,6 @@
 def recipe(PackageDef):
     return PackageDef(
+        products=("libz", "zlib.h", "zconf.h"),
         name="zlib",
         version="1.3.2",
         description="通用压缩库",

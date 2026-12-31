@@ -12,6 +12,7 @@ def recipe(PackageDef):
         custom_builder="build_champsim",
         copy_source=True,
         install_files={"bin/champsim": "/usr/bin/champsim"},
+        note="构建阶段运行宿主 vcpkg，预取仅准备带子模块的源码",
         supports_static=False,
         supports_shared=True,
         pkg_type="framework",

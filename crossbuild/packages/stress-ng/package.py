@@ -11,6 +11,6 @@ def recipe(PackageDef):
         make_args=["stress-ng"],
         has_install_target=False,
         install_files={"stress-ng": "/usr/bin/stress-ng"},
-        supports_shared=False,
+        supports_shared=False, note="可用压力项取决于目标系统头文件和库",
         release_default=True,
     )

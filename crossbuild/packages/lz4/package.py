@@ -1,5 +1,6 @@
 def recipe(PackageDef):
     return PackageDef(
+        products=("lz4", "liblz4"),
         name="lz4",
         version="1.10.0",
         description="极快无损压缩 (库 + CLI)",

@@ -1,5 +1,6 @@
 def recipe(PackageDef):
     return PackageDef(
+        products=("x264", "libx264"),
         name="x264",
         version="master",
         description="H.264/AVC 编码器",

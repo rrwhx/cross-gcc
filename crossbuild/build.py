@@ -6,11 +6,10 @@ crossbuild/build.py — 跨平台构建系统
 静态/动态链接为一等公民。产物包含源码位置、执行命令、版本等完整元数据。
 
 用法:
-  ./crossbuild/build.py --list                           # 列出所有可用包
-  ./crossbuild/build.py --only x264,x265 --target riscv64-linux-gnu --static
-  ./crossbuild/build.py --only zlib,zstd --target aarch64-linux-gnu --toolchain-dir ./cross-aarch64-linux-gnu
-  ./crossbuild/build.py --only champsim --native                        # 本地构建
-  ./crossbuild/build.py --only x264 --target riscv64-linux-gnu --no-install --static
+  ./crossbuild/build.py --list
+  ./crossbuild/build.py mbw coremark
+  ./crossbuild/build.py zlib@1.3.1 zstd --toolchain ./cross-aarch64-linux-gnu
+  ./crossbuild/build.py pigz=./pigz --version zlib=1.3.1
 """
 
 import argparse
@@ -37,6 +36,7 @@ import artifacts
 import toolchain
 import sources
 import replay
+import plan
 
 # ============================================================================
 # 构建结果 / 元数据
@@ -80,6 +80,16 @@ class PackageDef:
     build_system: str = ""        # autotools | cmake | make | meson | custom
     # 源码内的子目录 (cmake source path 等)
     source_subdir: str = ""
+    # 选择源码与目标时即可判断的约束。
+    source_group: str = ""
+    single_file: str = ""
+    version_locked: bool = False
+    arches: tuple = ()
+    linux_only: bool = False
+    glibc_only: bool = False
+    job_memory_mb: int = 0
+    note: str = ""
+    products: tuple = ()  # 上游安装的常用产物，供 --info 查询
     # 静态/动态支持
     supports_static: bool = True
     supports_shared: bool = True
@@ -209,6 +219,10 @@ PACKAGES: dict[str, PackageDef] = {}
 def register(pkg: PackageDef):
     if not pkg.name or not all(c.isalnum() or c in "-_+." for c in pkg.name) or pkg.name.startswith("."):
         raise ValueError(f"包名无效: {pkg.name}")
+    if pkg.source_group and (pkg.source_group.startswith(".") or "/" in pkg.source_group):
+        raise ValueError(f"源码组名无效: {pkg.source_group}")
+    if pkg.single_file and (Path(pkg.single_file).is_absolute() or ".." in Path(pkg.single_file).parts):
+        raise ValueError(f"单文件入口必须使用源码内的相对路径: {pkg.single_file}")
     PACKAGES[pkg.name] = pkg
     return pkg
 
@@ -304,10 +318,6 @@ def run_cmd(cmd, cwd=None, env=None, log_file=None, *, verbose=False, announced=
     return result
 
 
-def detect_cpu_count() -> int:
-    return os.cpu_count() or 4
-
-
 # ============================================================================
 # 构建引擎
 # ============================================================================
@@ -330,7 +340,7 @@ class BuildEngine:
         self.native = args.native
         self.static = args.static
         self.install = not args.no_install
-        self.jobs = args.jobs or detect_cpu_count()
+        self.jobs = args.jobs or args.cpus
         self.work_dir = Path(args.work_dir).resolve()
         self.download_dir = (Path(args.download_dir).resolve() if args.download_dir
                              else sources.CACHE / "downloads")
@@ -363,6 +373,7 @@ class BuildEngine:
             self.env["CC"] = args.cc or "gcc"
             self.env["CXX"] = args.cxx or "g++"
             self.sysroot = None
+        args.ranlib = self.env.get("RANLIB", "ranlib")
 
         sources.validate_paths(self)
         # 创建目录
@@ -401,7 +412,7 @@ class BuildEngine:
             raise RuntimeError(f"{pkg.name}: 未指定源码来源")
 
     def _git_clone(self, pkg: PackageDef) -> Path:
-        dest = self.src_dir / pkg.name
+        dest = self.src_dir / (pkg.source_group or pkg.name)
         # 与 Bash 构建脚本共用引用解析、缓存校验和更新逻辑；参数不插入 shell 文本。
         cmd = ["bash", "-c",
                'set -euo pipefail; source "$1"; git_clone "$2" "$3" "$4" "$5" "$6"',
@@ -409,12 +420,18 @@ class BuildEngine:
                pkg.git_url, str(dest), "1", pkg.git_ref,
                str(pkg.git_recursive).lower()]
         step(f"获取 Git 源码 {pkg.name} ({pkg.git_ref or 'HEAD'})")
-        r = run_cmd(cmd, env=self.env, log_file=self.log_dir / f"{pkg.name}_clone.log", verbose=self.verbose)
+        # 自定义地址可能带查询参数，日志与清单只记录公开地址。
+        log = self.log_dir / f"{pkg.name}_clone.log"
+        if sources.display_url(pkg.git_url) == pkg.git_url:
+            r = run_cmd(cmd, env=self.env, log_file=log, verbose=self.verbose)
+        else:
+            r = subprocess.run(cmd, env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            log.write_text(r.stdout.replace(pkg.git_url, sources.display_url(pkg.git_url)))
         if r.returncode != 0:
             raise RuntimeError(f"获取 Git 源码失败: {pkg.name}")
         # 公共工作树不能将本地修改悄悄带入其它工具链的构建。
         if sources.revision(dest, self.env)[1]:
-            raise RuntimeError(f"共享 Git 缓存存在修改，请用 --src-dir 指定本地源码: {dest}")
+            raise RuntimeError(f"共享 Git 缓存存在修改，请用 --src 指定本地源码: {dest}")
         return dest
 
     def _download_tar(self, pkg: PackageDef) -> tuple[Path, str]:
@@ -430,18 +447,7 @@ class BuildEngine:
         url = pkg.archive_source(self.env, archive)
         # 先解压到临时目录，成功后再发布，避免复用失败留下的半成品。
         step(f"解压 {fname}")
-        with tempfile.TemporaryDirectory(prefix=".extract.", dir=self.src_dir) as temp:
-            r = run_cmd(["tar", "-xf", str(archive), "-C", temp])
-            if r.returncode != 0:
-                raise RuntimeError(f"解压失败: {archive}")
-            extracted = Path(temp) / dirname
-            # 归档根目录与文件名不同时，只从本次解压结果中查找。
-            if not extracted.is_dir():
-                candidates = [p for p in Path(temp).glob(f"{pkg.name}*") if p.is_dir()]
-                if not candidates:
-                    raise RuntimeError(f"解压后未找到 {pkg.name} 源码目录")
-                extracted = candidates[0]
-            extracted.rename(src_path)
+        sources.unpack(archive, src_path)
         return src_path, url
 
     # ------------------------------------------------------------------
@@ -475,6 +481,9 @@ class BuildEngine:
             if pkg.custom_builder and pkg.custom_builder not in CUSTOM_BUILDERS:
                 raise RuntimeError(f"{pkg.name}: 未注册自定义构建函数 '{pkg.custom_builder}'")
             # 获取源码
+            external = self.args.sources.get(pkg.name)
+            if pkg.name in PREFETCH:
+                PREFETCH[pkg.name](self, pkg)
             src_path, source_url = resources.enter_context(sources.checkout(self, pkg))
             commit, dirty = sources.revision(src_path, self.env)
             result.source_dir = str(src_path)
@@ -484,11 +493,14 @@ class BuildEngine:
                 **self.options,
                 **result.inputs,
                 "source_url": source_url,
-                "git_url": "" if self.args.src_dir else pkg.git_url,
-                "git_ref": "" if self.args.src_dir else pkg.git_ref,
+                "git_url": sources.display_url(pkg.git_url) if not external or external.kind == "git" else "",
+                "git_ref": pkg.git_ref if not external or external.kind == "git" else "",
                 "git_commit": commit,
                 "source_dirty": dirty,
-                "external_source": bool(self.args.src_dir or self.args.v8_root),
+                "external_source": bool(external),
+                "source_kind": external.kind if external else ("git" if pkg.git_url else "archive"),
+                "selection": "direct" if pkg.name in self.args.direct else "dependency",
+                "version_override": pkg.name in self.args.version_override,
                 "build_system": pkg.custom_builder or pkg.build_system,
                 "cc": self.env.get("CC", ""),
                 "cxx": self.env.get("CXX", ""),
@@ -521,6 +533,7 @@ class BuildEngine:
             inst_dir.mkdir(parents=True, exist_ok=True)
             result.install_dir = str(inst_dir)
             self.recorder.setup(pkg, Path(result.source_dir), build_dir, inst_dir, self.env)
+            self.recorder.dependencies([previous[name] for name in pkg.dependencies], self.install)
 
             # 安装前快照: 用于事后判定本包新增了哪些文件
             # (多包共用 --install-dir 时避免产物归属错串)
@@ -618,6 +631,8 @@ class BuildEngine:
 
     def _build_cmake(self, pkg, src_path, build_dir, inst_dir, result):
         cmake_src = src_path / pkg.source_subdir if pkg.source_subdir else src_path
+        if pkg.name in getattr(self.args, "sources", {}) and not (cmake_src / "CMakeLists.txt").is_file():
+            raise ValueError(f"未找到 CMake 项目入口: {cmake_src}/CMakeLists.txt")
         cmake_args = [
             "cmake", str(cmake_src),
             f"-DCMAKE_INSTALL_PREFIX={pkg.install_prefix}",
@@ -631,6 +646,10 @@ class BuildEngine:
                 cmake_args += ["-DCMAKE_EXE_LINKER_FLAGS=-static"]
         cmake_args += pkg.static_args if self.static else pkg.shared_args
         env = self._link_env(pkg)
+        if pkg.dependencies:
+            # 为依赖 CMake 包提供本次构建的安装树或构建树。
+            prefixes = [inst_dir / "usr"] if self.install else self.args.dependency_dirs.values()
+            cmake_args.append("-DCMAKE_PREFIX_PATH=" + ";".join(map(str, prefixes)))
 
         # 交叉编译
         if not self.native and self.target:
@@ -644,7 +663,7 @@ class BuildEngine:
             if self.sysroot:
                 cmake_args += [
                     f"-DCMAKE_SYSROOT={self.sysroot}",
-                    f"-DCMAKE_FIND_ROOT_PATH={self.sysroot}",
+                    "-DCMAKE_FIND_ROOT_PATH=" + (f"{inst_dir};" if pkg.dependencies and self.install else "") + str(self.sysroot),
                     "-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY",
                     "-DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY",
                     "-DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY",
@@ -861,6 +880,8 @@ class BuildEngine:
 # 仅加载仓库内可信的 Python 配方。
 CUSTOM_BUILDERS = {}
 SOURCES = {}
+PREFETCH = {}
+PREFLIGHT = {}
 CONFIGURE = {}
 ARCHIVE_STEMS = {}
 for path in sorted((ROOT / "packages").glob("*/package.py")):
@@ -875,24 +896,12 @@ for path in sorted((ROOT / "packages").glob("*/package.py")):
         CONFIGURE[definition.name] = module["configure"]
     if "source" in module:
         SOURCES[definition.name] = module["source"]
+    if "prefetch" in module:
+        PREFETCH[definition.name] = module["prefetch"]
+    if "preflight" in module:
+        PREFLIGHT[definition.name] = module["preflight"]
     if "build" in module:
         CUSTOM_BUILDERS[definition.custom_builder] = module["build"]
-
-
-def version_overrides(values):
-    overrides = {}
-    for value in values:
-        name, _, version = value.partition("=")
-        if not name or not version:
-            raise ValueError("--version 需要 包名=版本")
-        if name not in PACKAGES:
-            raise ValueError(f"--version 未知包: {name}")
-        if name in overrides:
-            raise ValueError(f"--version 重复指定: {name}")
-        if name in SOURCES:
-            raise ValueError(f"{name}: 使用专用源码配方，版本与补丁固定，不能用 --version 覆盖")
-        overrides[name] = sources.with_version(PACKAGES[name], version, ARCHIVE_STEMS.get(name))
-    return overrides
 
 
 def configured_package(definition, args):
@@ -906,26 +915,6 @@ def configured_package(definition, args):
 def release_set() -> list[str]:
     """默认发布集: 标记了 release_default 的包 (保持注册顺序)"""
     return [n for n, p in PACKAGES.items() if p.release_default]
-
-
-def resolve_build_order(names: list[str]) -> list[str]:
-    """拓扑排序，确保依赖先构建"""
-    visited = set()
-    order = []
-
-    def visit(name):
-        if name in visited:
-            return
-        visited.add(name)
-        pkg = PACKAGES.get(name)
-        if pkg:
-            for dep in pkg.dependencies:
-                visit(dep)
-        order.append(name)
-
-    for n in names:
-        visit(n)
-    return order
 
 
 # ============================================================================
@@ -950,8 +939,14 @@ def save_manifest(results: list[BuildResult], path: Path):
         "packages": [asdict(r) for r in results],
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(manifest, f, indent=2, ensure_ascii=False)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, prefix=".manifest-", delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            json.dump(manifest, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
     info(f"构建清单已保存: {path}")
 
 
@@ -959,32 +954,97 @@ def save_manifest(results: list[BuildResult], path: Path):
 # CLI
 # ============================================================================
 
+def show_packages(name, benchmarks):
+    if name and name not in PACKAGES:
+        providers = [pkg.name for pkg in PACKAGES.values()
+                     if name in pkg.products or pkg.program == name or any(Path(p).name == name for p in pkg.install_files.values())]
+        if len(providers) != 1:
+            raise ValueError(f"请指定包名: {', '.join(providers) or name}（用 --list 查看）")
+        name, = providers
+    if not name:
+        print("包名               版本           链接方式（首项默认）       发布分组            架构与说明")
+    for key, pkg in sorted(PACKAGES.items()):
+        if name and key != name:
+            continue
+        links = [mode for mode, supported in (("static", pkg.supports_static),
+                 ("shared", pkg.supports_shared), ("static-libs", pkg.supports_static_libs)) if supported]
+        groups = (["release"] if pkg.release_default else []) + (["benchmarks"] if key in benchmarks else [])
+        limits = list(pkg.arches) or ["通用"]
+        if pkg.glibc_only:
+            limits.append("glibc")
+        elif pkg.linux_only:
+            limits.append("Linux")
+        version = pkg.version
+        if pkg.git_ref and version in ("main", "master"):
+            version = pkg.git_ref[:12]
+        print(f"{key:<18} {version:<14} {','.join(links):<26} {','.join(groups) or '-':<19} "
+              f"{','.join(limits)}  {pkg.description}")
+        if name:
+            print("来源:", sources.display_url(pkg.git_url or pkg.archive_source(os.environ)))
+            print("版本覆盖:", "固定" if pkg.version_locked else ("git[:REF]" if pkg.git_url else "版本号"))
+            if pkg.git_url:
+                print("Git 引用:", pkg.git_ref or "HEAD")
+            print("默认链接:", pkg.default_linkage, "  构建:", pkg.custom_builder or pkg.build_system)
+            print("依赖:", ", ".join(pkg.dependencies) or "无")
+            output = list(pkg.install_files.values()) + [p for p in pkg.products if "/usr/bin/" + p not in pkg.install_files.values()]
+            print("常用产物:", ", ".join(output) or pkg.program or "按安装清单收集")
+            if pkg.single_file:
+                print("单文件入口:", pkg.single_file)
+            if pkg.note:
+                print("说明:", pkg.note)
+    if not name:
+        print("发布集 (--release):", " ".join(release_set()))
+        print("测试集 (--benchmarks):", " ".join(benchmarks))
+        print("工具链:", " ".join(p.stem for p in sorted((ROOT / "configs/toolchains").glob("*.json"))))
+        print("配置:", " ".join(p.stem for p in sorted((ROOT / "configs/profiles").glob("*.json"))))
+
+
+def show_plan(args, steps):
+    compiler = "Chromium Clang" if steps[0].pkg.name == "v8" else args.compiler
+    print("工具链:", args.toolchain or ("本机" if args.native else "PATH"),
+          " 编译器:", compiler, "（预览未执行探针）")
+    info(f"配置: {args.variant} 参数: {shlex.join(args.flags)}")
+    for item in steps:
+        pkg = item.pkg
+        src = item.source.label if item.source else sources.display_url(pkg.git_url or pkg.archive_source(os.environ))
+        if pkg.git_url and (not item.source or item.source.kind == "git"):
+            src += f" (ref={pkg.git_ref or 'HEAD'})"
+        print(f"{pkg.name:<18} {pkg.pkg_type:<12} {pkg.version:<12} "
+              f"{pkg.custom_builder or pkg.build_system:<22} {item.link:<9} {src}")
+        mode = "指定" if item.direct else "依赖"
+        reason = "手动" if args.jobs else ("内存限制" if item.jobs < args.cpus else "可用 CPU")
+        origin = "（沿用配方版本）" if item.source and not item.version_override and item.source.kind != "git" else ""
+        print(f"  {mode}{origin}  -j{item.jobs} ({reason}) {pkg.note}".rstrip())
+    print("工作目录:", Path(args.work_dir).resolve())
+    print("安装目录:", "不安装" if args.no_install else Path(args.install_dir).resolve())
+    print("下载目录:", Path(args.download_dir).resolve() if args.download_dir else sources.CACHE / "downloads")
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="跨平台构建系统 — 库/程序的交叉编译与本地编译",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        description="构建本机或交叉目标的软件包。包规格为 名称[@版本][=源码]，多个包用空格分开。",
+        allow_abbrev=False, formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=textwrap.dedent("""\
-        示例:
-          %(prog)s --list
-          %(prog)s --release --target riscv64-linux-gnu --toolchain-dir ./cross-riscv64-linux-gnu --static
-          %(prog)s --only zlib,zstd --target riscv64-linux-gnu --toolchain-dir ./cross-riscv64-linux-gnu --static
-          %(prog)s --only x264,x265 --target riscv64-linux-gnu --toolchain-dir ./cross-riscv64-linux-gnu --static --no-install
-          %(prog)s --only coremark --native --static
-          %(prog)s --only coremark,champsim --native
-          %(prog)s --only sparta,riscv-perf-model --native
-          %(prog)s --only myprog --native --recipes my-recipes.json    # 配置式扩展
+        示例
+          %(prog)s mbw coremark
+          %(prog)s zlib@1.3.1 zstd --toolchain riscv64-gcc16 --profile rv64gc
+          %(prog)s pigz=./pigz --version zlib=1.3.1
+          %(prog)s zlib@1.3.1=./zlib.tar.gz mbw=file:///tmp/mbw --dry-run
+          %(prog)s fio@git:fio-3.40 --target riscv64-linux-gnu
+          %(prog)s --release --toolchain ./cross-aarch64-linux-gnu --strip
+          %(prog)s --benchmarks --skip npb --toolchain riscv64-gcc16
+          %(prog)s --info python-dynamic
         """),
     )
-
+    parser.add_argument("packages", nargs="*", metavar="包规格")
     selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--only", action="append", default=[], metavar="LIST",
-                           help="仅构建指定包，支持逗号列表和重复选项")
+    selection.add_argument("--benchmarks", action="store_true", help="选择 benchmarks.txt 中的基准包")
+    selection.add_argument("--info", metavar="NAME", help="查看单个包的源码、依赖、产物和限制")
     parser.add_argument("--skip", action="append", default=[], metavar="LIST",
                         help="跳过指定包，支持逗号列表和重复选项；必需依赖被跳过时报错")
-    parser.add_argument("--list", action="store_true", help="列出所有可用包")
+    selection.add_argument("--list", action="store_true", help="列出所有可用包")
     parser.add_argument("--target", default="", help="目标三元组 (例: riscv64-linux-gnu)")
-    parser.add_argument("--native", action="store_true", help="本地构建")
-    parser.add_argument("--toolchain-dir", default="", help="工具链根目录")
+    parser.add_argument("--native", action="store_true", help="显式使用本机工具链（默认）")
     linkage = parser.add_argument_group("链接方式（默认按包选择，优先静态）").add_mutually_exclusive_group()
     linkage.add_argument("--static-libs", dest="linkage", action="store_const", const="static-libs",
                          help="静态链接编解码库，保留动态系统库")
@@ -1006,146 +1066,64 @@ def main():
     parser.add_argument("--manifest", default="", help="输出构建清单 JSON 路径")
     parser.add_argument("--recipes", action="append", default=[],
                         help="加载额外的包定义 JSON (配置式扩展, 可多次指定)")
-    parser.add_argument("--version", action="append", default=[], metavar="PKG=VER",
-                        help="覆盖单个包的归档版本或 git[:REF]，可重复指定不同包")
+    parser.add_argument("--version", action="append", default=[], metavar="[PKG=]VER",
+                        help="覆盖版本或 git[:REF]，单包可省略包名")
     selection.add_argument("--all", action="store_true", help="构建所有库类型的包")
     selection.add_argument("--release", action="store_true",
-                        help="构建默认发布集 (几个典型且简单的包, 见 --list 的发布列)")
+                        help="构建默认发布集，见 --list，不上传")
     parser.add_argument("--dry-run", action="store_true",
                         help="只打印构建计划 (顺序/源码/链接方式), 不下载不构建")
 
-    parser.add_argument("--toolchain", help="configs/toolchains 下的配置名")
+    parser.add_argument("--toolchain", help="配置名、工具链根目录或 bin 目录，自动推导目标")
     parser.add_argument("--profile", help="configs/profiles 下的配置名")
     parser.add_argument("--verbose", action="store_true", help="实时打印阶段日志")
-    parser.add_argument("--fetch", action="store_true", help="仅获取源码和依赖包源码，跳过工具链预检")
-    parser.add_argument("--src-dir", help="复用一个包的本地源码，保留工作树修改")
+    parser.add_argument("--fetch", action="store_true", help="只获取源码、依赖及辅助归档，不编译")
+    parser.add_argument("--src", action="append", default=[], metavar="[PKG=]SRC",
+                        help="目录、归档、file/HTTP(S)/FTP URL 或 Git 地址，可重复指定")
     parser.add_argument("--rebuild", action="store_true", help="在新的构建目录中重编，保留源码和缓存")
-    parser.add_argument("--v8-root", help="复用已同步、已打补丁的 V8 源码目录")
     parser.add_argument("--march")
     parser.add_argument("--mabi")
-    args = parser.parse_args()
-    if args.only == ["v8"] and not args.target and not args.native and not args.toolchain:
-        args.target = "riscv64-linux-gnu"
-    if not (args.native or args.target or args.toolchain):
-        args.toolchain = "riscv64-gcc15"
-    try:
-        toolchain.resolve(args)
-    except (OSError, ValueError, KeyError) as exc:
-        parser.error(str(exc))
+    args = parser.parse_intermixed_args()
     if args.jobs is not None and args.jobs < 1:
         parser.error("-j/--jobs 必须为正整数")
-
-    # 配置式扩展: 从 JSON 加载/覆盖包定义 (无需修改本脚本即可新增构建)
     for recipe in args.recipes:
         load_recipes(Path(recipe))
-    try:
-        overrides = version_overrides(args.version)
-    except ValueError as exc:
-        parser.error(str(exc))
-    packages = {**PACKAGES, **overrides}
-
-    def package_names(values, option):
-        names = []
-        for value in values:
-            for name in value.split(","):
-                if not name:
-                    parser.error(f"{option} 的包名列表不能为空或包含空项")
-                if name not in PACKAGES:
-                    parser.error(f"未知包: {name} ({option}，用 --list 查看可用包)")
-                if name not in names:
-                    names.append(name)
-        return names
-
-    only_names = package_names(args.only, "--only")
-    skip_names = set(package_names(args.skip, "--skip"))
-
-    # --list
-    if args.list:
-        print(f"\n{'包名':<16} {'类型':<10} {'版本':<10} {'构建系统':<8} 静态  动态  默认    发布  说明")
-        print("-" * 110)
-        for name, pkg in sorted(packages.items()):
-            static_mark = "✓" if pkg.supports_static else "✗"
-            shared_mark = "✓" if pkg.supports_shared else "✗"
-            rel_mark = "✓" if pkg.release_default else ""
-            print(f"{name:<18} {pkg.pkg_type:<12} {pkg.version:<12} {pkg.build_system:<12} "
-                  f"{static_mark:<5} {shared_mark:<5} {pkg.default_linkage:<7} {rel_mark:<5} {pkg.description}")
-        print(f"\n发布集 (--release): {' '.join(release_set()) or '无'}\n")
+    benchmarks = (ROOT / "benchmarks.txt").read_text().split()
+    if args.list or args.info:
+        if args.packages or args.src or args.version or args.skip:
+            parser.error("查询配方时不能同时指定构建包或覆盖项")
+        try:
+            show_packages(args.info, benchmarks)
+        except ValueError as exc:
+            parser.error(str(exc))
         return
 
-    # 确定要构建的包
-    if args.release:
-        names = release_set()
-        if not names:
-            error("发布集为空 (无包标记 release_default)")
-            sys.exit(1)
-    elif only_names:
-        names = only_names
-    elif args.all or args.skip:
-        names = [n for n, p in PACKAGES.items() if p.pkg_type == "library"]
-    else:
-        parser.print_help()
-        sys.exit(1)
-
-    names = [name for name in names if name not in skip_names]
-    if not names:
-        parser.error("未选中任何包，请检查 --only 和 --skip")
-
-    # 依赖解析
-    names = resolve_build_order(names)
-    skipped_dependencies = skip_names.intersection(names)
-    if skipped_dependencies:
-        parser.error(f"必需依赖被 --skip 排除: {', '.join(sorted(skipped_dependencies))}")
-    for name in names:
-        if name not in PACKAGES:
-            parser.error(f"依赖包未定义: {name}")
-    unused = overrides.keys() - set(names)
-    if unused:
-        parser.error(f"--version 指定了未选中的包: {', '.join(sorted(unused))}")
-    if overrides and (args.src_dir or args.v8_root):
-        parser.error("--version 不能与本地源码目录同时使用")
-    if args.fetch and args.rebuild:
-        parser.error("--fetch 与 --rebuild 不能组合")
-    if args.src_dir and (len(names) != 1 or args.v8_root):
-        parser.error("--src-dir 仅用于单个包，不能与 --v8-root 组合")
-    if args.src_dir and names == ["v8"]:
-        args.v8_root = args.src_dir
-    if args.v8_root and names != ["v8"]:
-        parser.error("--v8-root 仅用于单独构建 v8")
-    if "v8" in names:
-        if names != ["v8"] or args.flags or args.cc or args.cxx:
-            parser.error("V8 单独构建，使用内置 Clang 和默认 ISA，请用 --target 或 --toolchain 选择平台")
-        if args.native and sys.platform.startswith("linux"):
-            args.target = os.uname().machine + "-linux-gnu"
-        if args.target not in ("x86_64-linux-gnu", "aarch64-linux-gnu", "riscv64-linux-gnu"):
-            parser.error("V8 支持 Linux x86_64、aarch64 和 riscv64")
-    # 在创建目录和预检工具链之前，统一确定各包的链接方式。预取无需链接。
     try:
-        plan = []
-        for name in names:
-            pkg = packages[name]
-            plan.append((pkg, "fetch" if args.fetch else pkg.resolve_linkage(args.linkage)))
-    except ValueError as exc:
+        toolchain.resolve(args)
+        args.cpus = plan.cpu_count()
+        memory = plan.available_mb() if not args.jobs else None
+        steps = plan.resolve(args, PACKAGES, benchmarks, ARCHIVE_STEMS,
+                             lambda pkg: plan.jobs_for(pkg, args.jobs, args.cpus, memory))
+        if steps[0].pkg.name == "v8" and not args.target:
+            args.target = args.cpu + "-linux-gnu"
+        args.sources = {s.pkg.name: s.source for s in steps if s.source}
+        args.direct = [s.pkg.name for s in steps if s.direct]
+        args.version_override = [s.pkg.name for s in steps if s.version_override]
+        args.input_key = sources.key([(s.pkg.name, s.pkg.version, s.link, s.source.location if s.source else "")
+                                      for s in steps])
+        modes = list(dict.fromkeys(s.link for s in steps))
+        mode = modes[0] if len(modes) == 1 else "mixed"
+        toolchain.set_build_paths(args, mode)
+        for item in steps:
+            if item.pkg.name in PREFLIGHT:
+                PREFLIGHT[item.pkg.name](item.pkg, args)
+    except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))
-    modes = list(dict.fromkeys(link for _, link in plan))
-    mode = modes[0] if len(modes) == 1 else "mixed"
-    toolchain.set_build_paths(args, mode)
-    info(f"构建顺序: {' -> '.join(names)}")
-    info(f"目标: {args.target or 'native'}, 链接: {mode}")
 
-    # --dry-run: 只展示计划
+    info("构建顺序: " + " -> ".join(s.pkg.name for s in steps))
+    info(f"目标: {args.target or 'native'}, 链接: {mode}")
     if args.dry_run:
-        print(f"\n{'包':<18} {'类型':<12} {'构建':<12} {'链接':<8} {'源码'}")
-        print("-" * 96)
-        info(f"配置: {args.variant} 参数: {shlex.join(args.flags)}")
-        for pkg, link in plan:
-            src = args.src_dir or args.v8_root or pkg.git_url or pkg.archive_source(os.environ)
-            if not (args.src_dir or args.v8_root) and pkg.git_url:
-                src += f" (ref={pkg.git_ref or 'HEAD'})"
-            print(f"{pkg.name:<18} {pkg.pkg_type:<12} "
-                  f"{(pkg.custom_builder or pkg.build_system):<12} {link:<8} {src}")
-        print(f"\n安装: {'是' if not args.no_install else '否'}"
-              f"  并行: {args.jobs or detect_cpu_count()}"
-              f"  工作目录: {Path(args.work_dir).resolve()}\n")
+        show_plan(args, steps)
         return
 
     # 构建
@@ -1173,14 +1151,17 @@ def main():
             except BlockingIOError:
                 parser.error(f"目录正在构建: {directory}")
         manifest = Path(args.manifest) if args.manifest else engine.log_dir / "build-manifest.json"
-        run_plan(parser, engines, plan, manifest)
+        run_plan(parser, engines, steps, manifest)
 
 
-def run_plan(parser, engines, plan, manifest):
+def run_plan(parser, engines, steps, manifest):
     if "fetch" in engines:
         engine = engines["fetch"]
         try:
-            for pkg, _ in plan:
+            for step in steps:
+                pkg = step.pkg
+                if pkg.name in PREFETCH:
+                    PREFETCH[pkg.name](engine, pkg)
                 with sources.checkout(engine, pkg) as (src, _):
                     ok(f"{pkg.name} 源码: {src}")
         except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
@@ -1188,7 +1169,7 @@ def run_plan(parser, engines, plan, manifest):
         return
     try:
         for engine in engines.values():
-            if any(pkg.name == "v8" for pkg, _ in plan):
+            if steps[0].pkg.name == "v8":
                 engine.options = {"variant": engine.args.variant, "toolchain": engine.args.toolchain,
                                   "toolchain_dir": engine.args.toolchain_dir}
             else:
@@ -1196,8 +1177,12 @@ def run_plan(parser, engines, plan, manifest):
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         parser.error(f"工具链预检失败: {exc}")
     completed = {}
-    for pkg, link in plan:
-        engine = engines[link]
+    for step in steps:
+        pkg = step.pkg
+        engine = engines[step.link]
+        engine.jobs = step.jobs
+        if engine.args.jobs is None and step.jobs < engine.args.cpus:
+            info(f"{pkg.name} 按可用内存将自动并发从 {engine.args.cpus} 调整为 {step.jobs}")
         completed[pkg.name] = engine.build_package(pkg, completed)
 
     results = list(completed.values())

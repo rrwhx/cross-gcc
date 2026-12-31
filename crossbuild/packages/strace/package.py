@@ -1,5 +1,6 @@
 def recipe(PackageDef):
     return PackageDef(
+        products=("strace",),
         name="strace",
         version="7.4",
         description="系统调用跟踪",

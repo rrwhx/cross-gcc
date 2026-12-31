@@ -21,5 +21,4 @@ def recipe(PackageDef):
 
 
 def configure(pkg, args):
-    if not args.native:
-        pkg.make_args.append(f"RANLIB={args.target}-ranlib")
+    pkg.make_args.append("RANLIB=" + args.ranlib)

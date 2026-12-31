@@ -71,6 +71,23 @@ mkdir -p "$RUN/build" "$RUN/install" "$RUN/tools"
         elif pkg.needs_source_copy:
             self.write('cp -RL "$SRC" "$RUN/build/source"')
 
+    def dependencies(self, records, installed):
+        """重放时复用已准备的依赖，避免空的安装目录导致意外使用宿主库。"""
+        for record in records:
+            if not installed or self.result.package in ("git", "pigz"):
+                path = shlex.quote(record.build_dir)
+                self.write(f'test -d {path} || {{ echo "请先构建依赖 {record.package}" >&2; exit 1; }}')
+                continue
+            root = Path(record.install_dir)
+            files = [Path(entry["path"]).relative_to(root) for entry in record.outputs]
+            files = [str(f) for f in files if f.parts[:2] in (("usr", "include"), ("usr", "lib"), ("usr", "lib64"))]
+            if files:
+                self.write("dep=" + shlex.quote(str(root)))
+                self.write("for file in " + shlex.join(files) + "; do")
+                self.write('    mkdir -p "$RUN/install/${file%/*}"')
+                self.write('    cp "$dep/$file" "$RUN/install/$file"')
+                self.write("done")
+
     def gn(self, out, relative, args):
         self.note(f"[GN] {out}/args.gn\n{args.rstrip()}")
         self.write('mkdir -p "$SRC/out"')
