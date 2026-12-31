@@ -264,6 +264,17 @@ class CrossBuildTest(unittest.TestCase):
             for name in ("coremark", "mbw", "fio", "strace", "stress-ng", "iperf3", "sqlite3"):
                 self.assertIn(name, text)
 
+    def test_benchmark_packages(self):
+        names = (ROOT / "benchmarks.txt").read_text().splitlines()
+        self.assertEqual(names, sorted(set(names)))
+        for name in names:
+            pkg = build.PACKAGES[name]
+            self.assertTrue(pkg.supports_static, name)
+            if pkg.git_url:
+                self.assertRegex(pkg.git_ref, r"^[a-f0-9]{40}$")
+        for arch in ("x86_64", "aarch64", "riscv64"):
+            self.cli("--only", ",".join(names), "--static", "--target", arch + "-linux-gnu")
+
     def test_compression_recipes(self):
         tools = {"gzip", "bzip2", "xz", "libdeflate", "brotli", "pigz"}
         self.assertTrue(tools.issubset(build.release_set()))

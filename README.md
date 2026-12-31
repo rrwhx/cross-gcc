@@ -570,6 +570,8 @@ qemu-img info disk.qcow2
 
 #### 程序与静态库
 
+[`latest-benchmarks`](https://github.com/rrwhx/cross-gcc/releases/tag/latest-benchmarks) 按项目和架构分别提供静态测试程序，见[简明运行说明](crossbuild/BENCHMARKS.md)。
+
 [`latest-programs`](https://github.com/rrwhx/cross-gcc/releases/tag/latest-programs) 按程序运行的目标架构发布安装树，覆盖 [riscv64](https://github.com/rrwhx/cross-gcc/releases/download/latest-programs/programs-riscv64-linux-gnu.tar.gz)、[aarch64](https://github.com/rrwhx/cross-gcc/releases/download/latest-programs/programs-aarch64-linux-gnu.tar.gz)、i686、x86_64 和 loongarch64。默认包含以下内容。
 
 | 类型 | 包 |
