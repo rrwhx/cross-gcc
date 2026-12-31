@@ -35,6 +35,7 @@
 | `install-prerequisites.sh` | 安装系统级构建依赖（Homebrew/apt/dnf/pacman） |
 | `install-flex-bison.sh` | 从源码编译安装 flex + bison + texinfo |
 | `prepare-gcc.sh` | GCC 源码预处理（下载 gmp/mpfr/mpc/isl 等依赖） |
+| [`download-releases.py`](download-releases.py) | 按发布标签、架构、包名或文件名下载 GitHub Release 附件 |
 | `get-latest-versions.sh` | 获取各组件最新发布版本号 |
 | `env-macos.sh` | macOS 环境适配封装（自动设置 GNU 工具路径） |
 | `build-toolchain-llvm-batch.sh` | 批量构建单版本 × 多架构 LLVM 工具链 |
@@ -527,6 +528,21 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 
 各工作流按标签串行更新滚动 Release，保留固定下载地址。发布时覆盖同名附件，提供 `VERSIONS.txt` 和 `SHA256SUMS.txt`。
 远端附件全部通过 SHA256 校验后，CI 将对应的 `latest-*` 标签移到构建提交，再清理本工作流已停发的包，保留其他手动上传的附件。
+
+#### 下载发布包
+
+[`download-releases.py`](download-releases.py) 需要 Python 3.9+ 和 curl。无参数时下载五个滚动标签下当前已发布的全部附件，保存到 `downloads/releases/<标签>/`。建议先查看下载范围。
+
+```bash
+./download-releases.py --help
+./download-releases.py --list
+./download-releases.py -r latest-programs -p python-dynamic -a rv64
+./download-releases.py -r latest-programs -p multiload,core-to-core -a x86_64
+./download-releases.py -r latest-toolchain -f cross-riscv64-unknown-elf.tar.xz
+./download-releases.py -a riscv64 -o ~/archives
+```
+
+同类筛选可重复或用逗号分隔，不同筛选条件同时生效。`--file` 选择外层附件，`--package` 也能选择[合集内的测试项目](crossbuild/BENCHMARKS.md)，两者互斥。选择单个项目仍需下载该架构的整个合集，脚本会复用已校验的文件并取出对应的 `.tar.gz`。遇到 GitHub API 限流时自动改读发布的 `SHA256SUMS.txt`。
 
 #### 静态 QEMU
 
