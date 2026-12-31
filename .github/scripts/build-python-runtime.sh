@@ -18,8 +18,9 @@ manifest="$root/manifests/$target.json"
 
 version=$(jq -er --arg pkg "$package" '.packages[] | select(.package==$pkg and .success) | .version' "$manifest")
 minor=${version%.*}
-mkdir -p "$root/usr/bin" "$root/usr/lib" "$root/usr/share" "$root/licenses"
-cp "$work/install/usr/bin/python3" "$root/usr/bin/"
+mkdir -p "$root/usr/bin" "$root/usr/include" "$root/usr/lib" "$root/usr/share" "$root/licenses"
+cp "$work/install/usr/bin/python3" "$work/install/usr/bin/python3-config" "$root/usr/bin/"
+cp -R "$work/install/usr/include/python$minor" "$root/usr/include/"
 cp -R "$work/install/usr/lib/python$minor" "$root/usr/lib/"
 cp -R "$work/install/usr/share/ca-certificates" "$root/usr/share/"
 runtime="$root/usr/lib/python-runtime"
@@ -45,6 +46,11 @@ while IFS=$'\t' read -r name src; do
 done < <(jq -r '.packages[] | [.package, .source_dir] | @tsv' "$manifest")
 
 entry="$root/usr/bin/python3"
+config="$root/usr/bin/python3-config"
+[[ $("$config" --prefix) == "$PWD/$root/usr" && -f $("$config" --configdir)/Makefile ]] \
+    || error "python3-config 未正确定位运行包"
+printf '#include <Python.h>\n' | "./cross-$target/bin/$target-gcc" -x c -fsyntax-only \
+    -I"$root/usr/include/python$minor" -
 # 静态版解释器和动态版的启动入口都必须能独立启动。
 verify_static_binaries --require "$entry"
 cmd=("$entry")

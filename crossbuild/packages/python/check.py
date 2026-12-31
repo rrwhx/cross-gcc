@@ -21,6 +21,12 @@ if missing:
 if Path(sys.executable).resolve().parents[1] != Path(sys.prefix).resolve():
     sys.exit(f"标准库路径未正确重定位: {sys.prefix}")
 
+include = Path(sysconfig.get_path("include"))
+if include != Path(sysconfig.get_config_var("INCLUDEPY")) or not (include / "Python.h").is_file():
+    sys.exit(f"Python 开发头文件缺失或未正确重定位: {include}")
+if not Path(sysconfig.get_config_h_filename()).is_file() or not Path(sysconfig.get_makefile_filename()).is_file():
+    sys.exit("缺少目标 Python 的 pyconfig.h 或 Makefile")
+
 data = bytes(range(256)) * 32
 for codec in (zlib, gzip, bz2, lzma, zstd):
     if codec.decompress(codec.compress(data)) != data:

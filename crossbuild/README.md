@@ -110,7 +110,9 @@ Fish 用户用 `source .venv/bin/activate.fish` 激活环境。如需给基础�
 - 构建时从随附的 pip wheel 提取 certifi 根证书。启动时 `sitecustomize.py` 将 `SSL_CERT_FILE` 默认设为包内的 `usr/share/ca-certificates/cacert.pem`，保留用户指定的值。使用 `python3 -S` 会跳过此设置。
 - `--fetch` 一并缓存 [tzdata 通用 wheel](https://pypi.org/project/tzdata/#files)。构建时将其解包到标准库目录，`zoneinfo` 优先查找系统时区，缺失时使用随包数据。可设 `PYTHONTZPATH=""` 仅使用包内数据。
 
-运行包不含 Tk、测试套件或开发用头文件。
+两版均通过 CPython 的 `make install` 安装目标架构的开发头文件（含 `Python.h`、`pyconfig.h`）、配置 Makefile 和 `usr/bin/python3-config`。可用 `usr/bin/python3-config --includes` 查看当前包的头文件路径。运行包不含 Tk、测试套件、嵌入 Python 所用的 `libpython*.a` 或编译器。
+
+需要从源码安装 `psutil` 等原生扩展时，请使用动态版。目标环境还需提供匹配的编译器、系统开发文件和扩展自身的依赖。静态版即使有头文件也无法常规加载第三方 `.so` 扩展。
 
 ## JavaScript 运行时
 

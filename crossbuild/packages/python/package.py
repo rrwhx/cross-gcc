@@ -21,7 +21,7 @@ def recipe(PackageDef):
         source_url="https://www.python.org/ftp/python/{ver}/Python-{ver}.tar.xz",
         build_system="custom", custom_builder="build_python", pkg_type="executable",
         program="python3", supports_shared=False,
-        install_files={"bin/python3": "/usr/bin/python3"},
+        install_files={"bin/python3": "/usr/bin/python3", "bin/python3-config": "/usr/bin/python3-config"},
         dependencies=["zlib", "bzip2", "xz", "zstd", "sqlite3", "libffi", "openssl"],
     )
 
@@ -58,8 +58,8 @@ def dependency_prefix(engine, work, dest):
 
 
 def install_runtime(engine, pkg, work, dest):
-    """整树安装标准库和证书，清单仍逐文件记录，包括 --no-install 的产物。"""
-    trees = [work / "lib", work / "share"]
+    """整树安装标准库、头文件和证书，清单仍逐文件记录，包括 --no-install 的产物。"""
+    trees = [work / "lib", work / "include", work / "share"]
     if engine.install:
         artifacts.install_declared(engine, pkg, work, dest)
         engine.run(["cp", "-R", *trees, dest / "usr"], env=engine.env).check_returncode()
@@ -99,7 +99,8 @@ def build(engine, pkg, src, work, dest, result):
         host_env.pop(key, None)
     host_env.update(CC=os.environ.get("CC_host", "cc"), CFLAGS="-O2 -g0")
     run("host_configure", config, host, host_env)
-    run("host_build", [*make, "python"], host, host_env)
+    # make install 的 compileall 在宿主上还需要 _struct 等扩展。
+    run("host_build", [*make, "python", "sharedmods"], host, host_env)
 
     target = work / "target"
     target.mkdir()
@@ -120,9 +121,11 @@ def build(engine, pkg, src, work, dest, result):
     run("configure", args, target, env)
     # 动态版仍将标准库扩展内建，额外向第三方扩展导出 Python C API。
     export = "-Wl,--export-dynamic" if dynamic else ""
-    run("build", [*make, f"LINKFORSHARED={export}", "python", "pybuilddir.txt"], target, env)
+    # 独立安装树，compileall 的多进程临时文件也留在本次构建中。
+    run("install", [*make, f"LINKFORSHARED={export}", f"COMPILEALL_OPTS=-j{engine.jobs}",
+                    f"DESTDIR={work / 'stage'}", "install"], target, dict(env, TMPDIR=str(target)))
     result.inputs["tzdata"] = {"version": TZDATA_VERSION, "source_url": TZDATA_URL, "sha256": TZDATA_SHA256}
-    run("stdlib", [sys.executable, HERE / "stdlib.py", src, target, work, pyver,
+    run("stdlib", [sys.executable, HERE / "stdlib.py", src, prefix, work, pyver,
                    engine.download_dir / TZDATA_WHEEL], work, engine.env)
     if dynamic:
         cmd = [sys.executable, HERE.parent / "python-dynamic/runtime.py", work, engine.reader]

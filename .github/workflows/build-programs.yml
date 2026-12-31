@@ -323,6 +323,7 @@ jobs:
             ### Python 运行时
             五个架构均提供两种 Python 包。请分别解压到新目录，保留整个 `usr/` 布局，在包目录执行 `usr/bin/python3 -I check.py` 自检。
             静态版适合纯 Python 包。动态版从 `usr/bin/python3` 启动，需要挂载 `/proc`，可加载与目标架构和 Python ABI 兼容的原生扩展。扩展需要的其他共享库须另行提供。
+            两版均提供 Python 开发头文件和 `usr/bin/python3-config`。从源码安装原生扩展时，请使用动态版并自行提供目标编译器和相应的系统开发文件。
             两版均附带 CA 根证书、时区数据和 pip wheel，未预装 pip。运行 `usr/bin/python3 -m venv .venv` 可离线创建带 pip 的虚拟环境，或用 `usr/bin/python3 -m ensurepip --default-pip` 为基础解释器安装 pip。包中不含 Tk。
 
             ### JavaScript 运行时

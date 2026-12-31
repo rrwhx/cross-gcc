@@ -1,19 +1,32 @@
-"""用宿主 Python 打包目标标准库，不运行目标解释器。"""
+"""从 CPython 的临时安装树整理可搬迁的运行包，不执行目标解释器。"""
 from pathlib import Path
+import re
 import shutil
 import sys
 from zipfile import ZipFile
 
 
-def copy_sysconfig(build, stdlib):
-    # 目标 ABI 的名称由 CPython 决定，例如 i686 工具链可生成 i386 的配置。
-    generated = build / (build / "pybuilddir.txt").read_text().strip()
-    configs = list(generated.glob("_sysconfigdata*.py"))
-    if len(configs) != 1:
-        sys.exit(f"应有一份目标 Python 的 sysconfig 配置，实际找到 {len(configs)} 份: {generated}")
-    shutil.copy2(configs[0], stdlib)
-    for path in generated.glob("_sysconfig_vars*.json"):
-        shutil.copy2(path, stdlib)
+def relocate_sysconfig(stdlib, makefile, src, prefix, work):
+    # 扩展构建不能沿用交叉构建时的临时头文件、库目录和解释器路径。
+    data, = stdlib.glob("_sysconfigdata*.py")
+    for path in (data, makefile, *stdlib.glob("_sysconfig_vars*.json")):
+        text = path.read_text()
+        text = re.sub(rf"(?:-static )?-[IL]{re.escape(str(prefix))}/[\w./+-]+", "", text)
+        text = text.replace(str(prefix), "/usr").replace(str(src), ".")
+        text = text.replace(str(work / "host/python"), "python3").replace(str(work / "target"), ".")
+        text = text.replace(str(Path.home() / ".local"), "~/.local")
+        path.write_text(text)
+
+    # sysconfig.get_path() 已按运行目录解析，直接读取配置变量时也使用基础解释器的路径。
+    with data.open("a") as stream:
+        stream.write("""
+import sys
+for key in ("BINDIR", "BINLIBDEST", "CONFINCLUDEDIR", "CONFINCLUDEPY", "DESTLIB",
+            "DESTSHARED", "INCLUDEDIR", "INCLUDEPY", "LIBDEST", "LIBDIR", "LIBPL"):
+    if build_time_vars.get(key, "").startswith("/usr/"):
+        build_time_vars[key] = sys.base_prefix + build_time_vars[key][4:]
+build_time_vars["EXENAME"] = sys.base_prefix + "/bin/python3"
+""")
 
 
 def copy_certificates(stdlib, certs):
@@ -28,22 +41,32 @@ def copy_certificates(stdlib, certs):
     shutil.copy2(Path(__file__).with_name("sitecustomize.py"), stdlib)
 
 
-def package(src, build, root, version, tzdata):
-    (root / "bin").mkdir(exist_ok=True)
-    shutil.copy2(build / "python", root / "bin/python3")
+def package(src, prefix, work, version, tzdata):
+    installed = work / "stage/usr"
+    # 上游的两个无版本入口是符号链接。复制实际文件，动态版随后会替换 python3。
+    (work / "bin").mkdir()
+    for name in ("python3", "python3-config"):
+        shutil.copy2(installed / "bin" / name, work / "bin" / name)
+    # LIBPL 会调用 relocate；LIBDEST 提前展开真实前缀会让 /usr 被替换两次。
+    config = work / "bin/python3-config"
+    config.write_text(config.read_text().replace("LIBDEST=${prefix_real}/", "LIBDEST=${prefix}/"))
 
-    # 按目录保留包数据，包括 ensurepip 自带的 wheel 和 venv 的激活脚本。
-    stdlib = root / "lib" / f"python{version}"
-    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "test", "tests",
-                                    "idlelib", "tkinter", "turtledemo", "site-packages")
-    shutil.copytree(src / "Lib", stdlib, ignore=ignore)
-    (stdlib / "site-packages").mkdir()
-    # 即使扩展已全部内建，CPython 仍通过此目录定位 exec_prefix。
-    (stdlib / "lib-dynload").mkdir()
-
-    copy_sysconfig(build, stdlib)
-    copy_certificates(stdlib, root / "share/ca-certificates")
-    # 保留 tzdata 的包结构和许可证，zoneinfo 在系统缺少时区时自动回退。
+    minor = f"python{version}"
+    shutil.copytree(installed / "include" / minor, work / "include" / minor)
+    stdlib = work / "lib" / minor
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", "test", "tests", "idlelib",
+                                    "tkinter", "turtledemo", "config-*", "build-details.json")
+    lib = installed / "lib" / minor
+    shutil.copytree(lib, stdlib, ignore=ignore)
+    # 运行包保留扩展编译需要的 Makefile，跳过嵌入式开发用的静态库和目标文件。
+    makefile, = lib.glob("config-*/Makefile")
+    config_dir = stdlib / makefile.parent.name
+    config_dir.mkdir()
+    shutil.copy2(makefile, config_dir)
+    # 所有标准扩展内建时，仍需此目录来定位 exec_prefix。
+    (stdlib / "lib-dynload").mkdir(exist_ok=True)
+    relocate_sysconfig(stdlib, config_dir / "Makefile", src, prefix, work)
+    copy_certificates(stdlib, work / "share/ca-certificates")
     with ZipFile(tzdata) as wheel:
         wheel.extractall(stdlib)
 
