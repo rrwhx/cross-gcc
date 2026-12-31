@@ -570,8 +570,6 @@ qemu-img info disk.qcow2
 
 #### 程序与静态库
 
-[`latest-benchmarks`](https://github.com/rrwhx/cross-gcc/releases/tag/latest-benchmarks) 按项目和架构分别提供静态测试程序，见[简明运行说明](crossbuild/BENCHMARKS.md)。
-
 [`latest-programs`](https://github.com/rrwhx/cross-gcc/releases/tag/latest-programs) 按程序运行的目标架构发布安装树，覆盖 [riscv64](https://github.com/rrwhx/cross-gcc/releases/download/latest-programs/programs-riscv64-linux-gnu.tar.gz)、[aarch64](https://github.com/rrwhx/cross-gcc/releases/download/latest-programs/programs-aarch64-linux-gnu.tar.gz)、i686、x86_64 和 loongarch64。默认包含以下内容。
 
 | 类型 | 包 |
@@ -585,7 +583,7 @@ qemu-img info disk.qcow2
 手动运行和自动构建统一使用 `--release` 发布完整默认集。按需构建部分包可在本地使用 `--only`。
 包内 `manifests/<target>.json` 记录构建清单，`manifests/toolchain.txt` 记录工具链信息。
 
-同一 Release 按架构单独发布两类运行时。
+同一 Release 还提供按项目和架构独立打包的[静态测试程序](crossbuild/BENCHMARKS.md)，以及两类运行时。
 
 - [Python](crossbuild/README.md#python-运行时) 提供静态版 `python-<target>.tar.gz` 和支持原生扩展的 `python-dynamic-<target>.tar.gz`。动态版自带 glibc 和加载器。解压后在目标机运行 `usr/bin/python3 -I check.py` 自检。
 - [JavaScript](crossbuild/README.md#javascript-运行时) 的 `js-<target>.tar.gz` 在 x86_64、aarch64、riscv64 上包含 `node`、`jsc` 和 `d8`，loongarch64 包含 `node` 和 `jsc`。请保留 `d8` 同目录下的 `snapshot_blob.bin` 和 `icudtl.dat`。i686 不发布 JS 包。

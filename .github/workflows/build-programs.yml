@@ -10,6 +10,7 @@ on:
       - 'download.sh'
       - 'mirrors.sh'
       - '.github/scripts/prepare-toolchain.sh'
+      - '.github/scripts/package-benchmark.sh'
       - '.github/scripts/build-js-runtime.sh'
       - '.github/scripts/build-python-runtime.sh'
       - '.github/actions/rolling-release/**'
@@ -223,8 +224,39 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-benchmarks:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-linux-gnu, aarch64-linux-gnu, riscv64-linux-gnu]
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool cmake perl jq
+      - run: bash .github/scripts/prepare-toolchain.sh "$TARGET"
+      - name: 静态编译并逐包归档
+        run: |
+          mapfile -t packages < crossbuild/benchmarks.txt
+          for pkg in "${packages[@]}"; do
+            work="$RUNNER_TEMP/build/$pkg"
+            ./crossbuild/build.py --only "$pkg" --static --strip --target "$TARGET" \
+              --toolchain-dir "./cross-$TARGET" --work-dir "$work" -j "$(nproc)"
+            bash .github/scripts/package-benchmark.sh "$pkg" "$TARGET" "$work" dist
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: benchmarks-${{ matrix.target }}
+          path: dist/*.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
   release:
-    needs: [build-programs, build-js, build-python]
+    needs: [build-programs, build-js, build-python, build-benchmarks]
     runs-on: ubuntu-22.04
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
@@ -240,6 +272,13 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           pattern: '{programs,python,python-dynamic}-{riscv64,aarch64,i686,x86_64,loongarch64}-linux-gnu.tar.gz'
+          path: release/
+          merge-multiple: true
+
+      - name: Download individual benchmarks
+        uses: actions/download-artifact@v8
+        with:
+          pattern: benchmarks-*
           path: release/
           merge-multiple: true
 
@@ -282,6 +321,14 @@ jobs:
                 tar -xOzf "$runtime-$target.tar.gz" "$runtime-$target/VERSIONS.txt"
               done
             done
+            while read -r pkg; do
+              for arch in x86_64 aarch64 riscv64; do
+                name="$pkg-$arch-linux-gnu"
+                echo
+                echo "[$name]"
+                tar -xOzf "$name.tar.gz" "$name/VERSIONS.txt"
+              done
+            done < ../crossbuild/benchmarks.txt
             for archive in js-*.tar.gz; do
               echo
               echo "[${archive%.tar.gz}]"
@@ -298,6 +345,11 @@ jobs:
             ## 交叉编译的程序与库
 
             由 `crossbuild/build.py` 构建。Programs、JavaScript 和 Python 静态版均为静态链接，Python 动态版自带 glibc 和加载器。
+
+            ### 独立测试包
+            每个项目分别提供 x86_64、aarch64、riscv64 版本，如 `multiload-riscv64-linux-gnu.tar.gz`。
+            解压后进入目录运行 `./run.sh`。tree-sitter 提供 C 静态库及头文件。
+            [测试程序清单与示例](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/crossbuild/BENCHMARKS.md)
 
             ### 默认发布集
             - 基准和压力测试：`coremark`、`fio`、`mbw`、`stress-ng`、`memtester`

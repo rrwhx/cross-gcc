@@ -1,6 +1,6 @@
 # Linux 静态测试程序
 
-从 [latest-benchmarks](https://github.com/rrwhx/cross-gcc/releases/tag/latest-benchmarks) 选择架构。每个项目独立解压，进入目录执行 `./run.sh` 或直接使用 `usr/bin/`。自定义参数替换默认示例。
+从 [latest-programs](https://github.com/rrwhx/cross-gcc/releases/tag/latest-programs) 选择架构。每个项目独立解压，进入目录执行 `./run.sh` 或直接使用 `usr/bin/`。自定义参数替换默认示例。
 
 | 包 | 示例或说明 |
 |---|---|
