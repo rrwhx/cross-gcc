@@ -145,8 +145,10 @@ jobs:
       fail-fast: false
       matrix:
         target: *program_targets
+        package: [python, python-dynamic]
     env:
       TARGET: ${{ matrix.target }}
+      PACKAGE: ${{ matrix.package }}
     steps:
       - uses: actions/checkout@v5
       - name: Install build and test dependencies
@@ -156,11 +158,11 @@ jobs:
             build-essential cmake python3 perl pkg-config curl file xz-utils qemu-user
       - name: Prepare cross toolchain
         run: bash .github/scripts/prepare-toolchain.sh "$TARGET"
-      - name: Build and test static CPython
-        run: bash .github/scripts/build-python-runtime.sh "$TARGET"
+      - name: Build and test CPython
+        run: bash .github/scripts/build-python-runtime.sh "$TARGET" "$PACKAGE"
       - uses: actions/upload-artifact@v7
         with:
-          path: python-${{ matrix.target }}.tar.gz
+          path: ${{ matrix.package }}-${{ matrix.target }}.tar.gz
           archive: false
           if-no-files-found: error
           retention-days: 7
@@ -237,7 +239,7 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
-          pattern: '{programs,python}-{riscv64,aarch64,i686,x86_64,loongarch64}-linux-gnu.tar.gz'
+          pattern: '{programs,python,python-dynamic}-{riscv64,aarch64,i686,x86_64,loongarch64}-linux-gnu.tar.gz'
           path: release/
           merge-multiple: true
 
@@ -268,15 +270,17 @@ jobs:
           {
             echo "Repository  : $GITHUB_SHA"
             echo "Built (UTC) : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "Linkage     : static (交叉编译产物全静态链接)"
+            echo "Linkage     : static except python-dynamic (bundled glibc)"
             for target in {riscv64,aarch64,i686,x86_64,loongarch64}-linux-gnu; do
               package="programs-$target"
               tar -tzf "$package.tar.gz" "$package/manifests/$target.json" >/dev/null
               echo
               echo "[$target]"
               tar -xOzf "$package.tar.gz" "$package/manifests/toolchain.txt"
-              echo "[python-$target]"
-              tar -xOzf "python-$target.tar.gz" "python-$target/VERSIONS.txt"
+              for runtime in python python-dynamic; do
+                echo "[$runtime-$target]"
+                tar -xOzf "$runtime-$target.tar.gz" "$runtime-$target/VERSIONS.txt"
+              done
             done
             for archive in js-*.tar.gz; do
               echo
@@ -293,7 +297,7 @@ jobs:
           body: |
             ## 交叉编译的程序与库
 
-            由 `crossbuild/build.py` 构建，ELF 程序均静态链接并执行了 `strip`，可直接放入 initramfs 或经 QEMU 运行。
+            由 `crossbuild/build.py` 构建。Programs、JavaScript 和 Python 静态版均为静态链接，Python 动态版自带 glibc 和加载器。
 
             ### 默认发布集
             - 基准和压力测试：`coremark`、`fio`、`mbw`、`stress-ng`、`memtester`
@@ -312,12 +316,14 @@ jobs:
             | `programs-<target>.tar.gz` | 目标三元组对应的安装树和构建清单 |
             | `js-<target>.tar.gz` | 同一架构的静态 JavaScript 运行时、版本和构建清单 |
             | `python-<target>.tar.gz` | 静态 CPython、标准库、模块自检脚本和构建清单 |
+            | `python-dynamic-<target>.tar.gz` | 支持原生扩展的 CPython，附带 glibc 和加载器 |
             | `SHA256SUMS.txt` | 所有文件的 SHA256 校验和 |
             | `VERSIONS.txt` | 构建时间、链接方式及各架构的工具链版本 |
 
             ### Python 运行时
-            五个架构均提供独立的 Python 包。解压到新目录后，保留整个 `usr/` 布局，在包目录执行 `usr/bin/python3 -I check.py` 自检。
-            包内附带 CA 根证书、时区数据和 pip wheel，未预装 pip。运行 `usr/bin/python3 -m venv .venv` 可离线创建带 pip 的虚拟环境，或用 `usr/bin/python3 -m ensurepip --default-pip` 为基础解释器安装 pip。建议使用纯 Python wheel。包中不含 Tk。
+            五个架构均提供两种 Python 包。请分别解压到新目录，保留整个 `usr/` 布局，在包目录执行 `usr/bin/python3 -I check.py` 自检。
+            静态版适合纯 Python 包。动态版从 `usr/bin/python3` 启动，需要挂载 `/proc`，可加载与目标架构和 Python ABI 兼容的原生扩展。扩展需要的其他共享库须另行提供。
+            两版均附带 CA 根证书、时区数据和 pip wheel，未预装 pip。运行 `usr/bin/python3 -m venv .venv` 可离线创建带 pip 的虚拟环境，或用 `usr/bin/python3 -m ensurepip --default-pip` 为基础解释器安装 pip。包中不含 Tk。
 
             ### JavaScript 运行时
             独立的 JS 包提供 `node` 和 `jsc`。x86_64、aarch64、riscv64 还包含 V8 的 `d8`，请将 `icudtl.dat` 和 `snapshot_blob.bin` 保留在 `d8` 旁边。LoongArch64 的 Node.js 默认启用 `--jitless`。i686 不发布 JS 包。

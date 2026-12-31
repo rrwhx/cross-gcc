@@ -1,4 +1,4 @@
-"""构建可搬迁的 Linux 静态 CPython 及配套标准库。"""
+"""构建可搬迁的 Linux CPython 及配套标准库，默认完全静态链接。"""
 import hashlib
 import os
 from pathlib import Path
@@ -72,7 +72,13 @@ def install_runtime(engine, pkg, work, dest):
 
 def build(engine, pkg, src, work, dest, result):
     if not sys.platform.startswith("linux") or (engine.target and "-linux-" not in engine.target):
-        raise ValueError("静态 Python 配方需要 Linux 宿主和目标")
+        raise ValueError("Python 配方需要 Linux 宿主和目标")
+    dynamic = not engine.static
+    if dynamic and "musl" in (engine.target or ""):
+        raise ValueError("python-dynamic 需要 glibc 工具链")
+    if engine.install and (dest / "usr/bin/python3").exists():
+        if dynamic != (dest / "usr/lib/python-runtime/python3").is_file():
+            raise ValueError("静态版和动态版共用 usr/bin/python3，请分别指定 --install-dir")
     pyver = ".".join(pkg.version.split(".")[:2])
     old_zip = dest / "usr/lib" / f"python{pyver.replace('.', '')}.zip"
     if engine.install and old_zip.exists():
@@ -83,7 +89,7 @@ def build(engine, pkg, src, work, dest, result):
 
     def run(stage, cmd, folder, env):
         engine.run(cmd, cwd=folder, env=env,
-                   log_file=engine.log_dir / f"python_{stage}.log").check_returncode()
+                   log_file=engine.log_dir / f"{pkg.name}_{stage}.log").check_returncode()
 
     # 交叉构建需要相同主次版本的本机 Python 生成冻结模块，直接使用同一份源码。
     host = work / "host"
@@ -103,15 +109,24 @@ def build(engine, pkg, src, work, dest, result):
     lib = prefix / "lib"
     multiarch = lib / (engine.target or f"{os.uname().machine}-linux-gnu")
     search = [f"-L{shlex.quote(str(path))}" for path in (multiarch, lib) if path.is_dir()]
-    env["LDFLAGS"] = " ".join(["-static", *search, env.get("LDFLAGS", "")]).strip()
+    if not dynamic:
+        search.insert(0, "-static")
+    env["LDFLAGS"] = " ".join([*search, env.get("LDFLAGS", "")]).strip()
     args = [*config, "--prefix=/usr", f"--with-build-python={host}/python", "--without-readline",
             "--with-pkg-config=no", "--without-system-libmpdec", f"--with-openssl={prefix}"]
     if not engine.native:
         env["READELF"] = engine.reader
         args.extend([f"--build={os.uname().machine}-pc-linux-gnu", f"--host={engine.target}"])
     run("configure", args, target, env)
-    run("build", [*make, "LINKFORSHARED=", "python", "pybuilddir.txt"], target, env)
+    # 动态版仍将标准库扩展内建，额外向第三方扩展导出 Python C API。
+    export = "-Wl,--export-dynamic" if dynamic else ""
+    run("build", [*make, f"LINKFORSHARED={export}", "python", "pybuilddir.txt"], target, env)
     result.inputs["tzdata"] = {"version": TZDATA_VERSION, "source_url": TZDATA_URL, "sha256": TZDATA_SHA256}
     run("stdlib", [sys.executable, HERE / "stdlib.py", src, target, work, pyver,
                    engine.download_dir / TZDATA_WHEEL], work, engine.env)
+    if dynamic:
+        cmd = [sys.executable, HERE.parent / "python-dynamic/runtime.py", work, engine.reader]
+        if engine.args.strip and engine.install:
+            cmd.append("--strip")
+        run("runtime", cmd, work, engine.env)
     install_runtime(engine, pkg, work, dest)

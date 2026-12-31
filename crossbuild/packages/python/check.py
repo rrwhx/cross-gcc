@@ -33,4 +33,8 @@ assert decimal.Decimal("0.1") + decimal.Decimal("0.2") == decimal.Decimal("0.3")
 assert asyncio.run(asyncio.sleep(0, result=json.loads('{"answer":42}')["answer"])) == 42
 assert not any(str(getattr(m, "__file__", "")).endswith(".so") for m in sys.modules.values())
 print(sys.version, sysconfig.get_config_var("MULTIARCH"), ssl.OPENSSL_VERSION, sqlite3.sqlite_version)
-print(f"静态运行测试通过，共 {len(sys.builtin_module_names)} 个内建模块")
+if (Path(sys.prefix) / "lib/python-runtime/python3").is_file():
+    # 扩展需要通过动态符号表访问 Python C API。
+    assert ctypes.c_void_p.in_dll(ctypes.pythonapi, "PyExc_RuntimeError").value == id(RuntimeError)
+    print("动态版 Python C API 导出正常")
+print(f"运行测试通过，共 {len(sys.builtin_module_names)} 个内建模块")

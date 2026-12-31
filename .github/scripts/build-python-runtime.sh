@@ -4,19 +4,34 @@ set -euo pipefail
 source ./lib.sh
 
 target=${1:?缺少目标三元组}
-root="python-$target"
+package=${2:-python}
+case "$package" in
+    python|python-dynamic) ;;
+    *) error "未知 Python 包: $package" ;;
+esac
+root="$package-$target"
 work="$RUNNER_TEMP/$root"
 manifest="$root/manifests/$target.json"
 
-./crossbuild/build.py --only python --target "$target" --toolchain-dir "./cross-$target" \
-    --static --strip --work-dir "$work" --manifest "$manifest" --jobs "$JOBS"
+./crossbuild/build.py --only "$package" --target "$target" --toolchain-dir "./cross-$target" \
+    --strip --work-dir "$work" --manifest "$manifest" --jobs "$JOBS"
 
-version=$(jq -er '.packages[] | select(.package=="python" and .success) | .version' "$manifest")
+version=$(jq -er --arg pkg "$package" '.packages[] | select(.package==$pkg and .success) | .version' "$manifest")
 minor=${version%.*}
 mkdir -p "$root/usr/bin" "$root/usr/lib" "$root/usr/share" "$root/licenses"
 cp "$work/install/usr/bin/python3" "$root/usr/bin/"
 cp -R "$work/install/usr/lib/python$minor" "$root/usr/lib/"
 cp -R "$work/install/usr/share/ca-certificates" "$root/usr/share/"
+runtime="$root/usr/lib/python-runtime"
+if [[ "$package" == python-dynamic ]]; then
+    cp -R "$work/install/usr/lib/python-runtime" "$root/usr/lib/"
+    # Ubuntu 构建机提供 glibc 和 GCC 运行库所用的许可文本。
+    for doc in /usr/share/common-licenses/{LGPL-2.1,GPL-3} /usr/share/doc/libgcc-s1/copyright; do
+        if [[ -f "$doc" ]]; then
+            cp "$doc" "$root/licenses/runtime-${doc##*/}"
+        fi
+    done
+fi
 cp toolchain.txt "$root/manifests/"
 cp crossbuild/packages/python/check.py "$root/"
 jq -r '.packages[] | "\(.package) \(.version)", (.inputs.tzdata? | select(.) | "tzdata \(.version)")' \
@@ -29,13 +44,20 @@ while IFS=$'\t' read -r name src; do
     done
 done < <(jq -r '.packages[] | [.package, .source_dir] | @tsv' "$manifest")
 
-verify_static_binaries --require "$root/usr/bin/python3"
-runner=()
+entry="$root/usr/bin/python3"
+# 静态版解释器和动态版的启动入口都必须能独立启动。
+verify_static_binaries --require "$entry"
+cmd=("$entry")
 arch=$(qemu_arch_name "${target%%-*}")
 host_arch=$(qemu_arch_name "$(uname -m)")
 if [[ "$arch" != "$host_arch" ]]; then
-    runner=("${QEMU_DIR:+$QEMU_DIR/}qemu-$arch")
+    # QEMU User 未注册 binfmt_misc 时无法跨架构 exec，直接启动同包加载器。
+    if [[ "$package" == python-dynamic ]]; then
+        cmd=("$runtime"/ld-linux*.so.* --inhibit-cache --library-path "$PWD/$runtime"
+             --argv0 "$PWD/$entry" "$runtime/python3")
+    fi
+    cmd=("${QEMU_DIR:+$QEMU_DIR/}qemu-$arch" "${cmd[@]}")
 fi
 # -I 忽略外部 PYTHONPATH 和用户目录，验证归档自带的解释器与标准库。
-timeout 180 "${runner[@]}" "$root/usr/bin/python3" -IB "$root/check.py"
+timeout 180 "${cmd[@]}" -IB "$root/check.py"
 tar -czf "$root.tar.gz" "$root"

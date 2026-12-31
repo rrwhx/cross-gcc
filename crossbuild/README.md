@@ -72,15 +72,27 @@
 
 ## Python 运行时
 
+五个 Linux 目标都提供两种独立的运行包。构建时用 `--only` 选择配方，两个版本分别安装到不同目录。
+
+| 配方 | 发布包 | 适用场景 |
+|---|---|---|
+| `python` | `python-<target>.tar.gz` | 完全静态链接，适合标准库和纯 Python 包 |
+| `python-dynamic` | `python-dynamic-<target>.tar.gz` | 动态导出 Python C API，支持兼容的第三方原生扩展 |
+
 [CPython 配方](packages/python/package.py) 选用 [python.org 的稳定源码包](https://www.python.org/downloads/source/)。需要 Linux、C/C++ 工具链、Make、CMake、Perl 和带 zlib 的宿主 Python。配方会从同一份源码先构建宿主解释器，再生成目标解释器所需的冻结模块。用 `CC_host` 指定宿主 C 编译器。
 
 ```bash
 ./crossbuild/build.py --only python --target riscv64-linux-gnu \
     --toolchain-dir ./cross-riscv64-linux-gnu --install-dir ./python-rv --strip -j 4
 qemu-riscv64 ./python-rv/usr/bin/python3 -I crossbuild/packages/python/check.py
+
+./crossbuild/build.py --only python-dynamic --target riscv64-linux-gnu \
+    --toolchain-dir ./cross-riscv64-linux-gnu --install-dir ./python-dynamic-rv --strip -j 4
 ```
 
-构建会自动加入 zlib、bzip2、XZ、Zstd、SQLite、[libffi](https://github.com/libffi/libffi/releases/latest) 和 [OpenSSL LTS](https://openssl-library.org/source/)。`MODULE_BUILDTYPE=static` 将可用的 C 扩展内建到解释器。CI 对五个架构独立验证并发布 `python-<target>.tar.gz`，其中包含 `usr/bin/python3`、标准库目录 `usr/lib/pythonX.Y/`、`check.py`、版本和构建清单。请解压到新目录并保留整个 `usr/` 布局，避免旧版标准库 ZIP 优先加载。
+两个配方都会静态链接 zlib、bzip2、XZ、Zstd、SQLite、[libffi](https://github.com/libffi/libffi/releases/latest) 和 [OpenSSL LTS](https://openssl-library.org/source/)，将可用的标准库 C 扩展内建到解释器。请保留各配方的默认链接方式，解压到新目录并保留整个 `usr/` 布局。
+
+动态版使用目标工具链的 glibc 2.33 或更高版本。静态入口 `usr/bin/python3` 通过 `/proc/self/exe` 定位 `usr/lib/python-runtime/` 中的加载器、解释器和共享库。目标机需挂载 `/proc`，无需安装 glibc。启动后 `/proc/self/exe` 指向加载器，Python 子进程应使用 `sys.executable`。原生 wheel 须匹配目标架构和 Python ABI，额外依赖的共享库需另行提供。
 
 运行包保留 CPython 随附的 pip wheel，默认不安装 pip。在目标机上将运行包放到最终位置后，可在包目录中离线创建自带 pip 的虚拟环境。
 
@@ -98,7 +110,7 @@ Fish 用户用 `source .venv/bin/activate.fish` 激活环境。如需给基础�
 - 构建时从随附的 pip wheel 提取 certifi 根证书。启动时 `sitecustomize.py` 将 `SSL_CERT_FILE` 默认设为包内的 `usr/share/ca-certificates/cacert.pem`，保留用户指定的值。使用 `python3 -S` 会跳过此设置。
 - `--fetch` 一并缓存 [tzdata 通用 wheel](https://pypi.org/project/tzdata/#files)。构建时将其解包到标准库目录，`zoneinfo` 优先查找系统时区，缺失时使用随包数据。可设 `PYTHONTZPATH=""` 仅使用包内数据。
 
-建议使用纯 Python wheel。静态解释器不保证能加载第三方二进制扩展。运行包不含 Tk、测试套件或开发用头文件。
+运行包不含 Tk、测试套件或开发用头文件。
 
 ## JavaScript 运行时
 

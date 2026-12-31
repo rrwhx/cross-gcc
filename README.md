@@ -585,7 +585,7 @@ qemu-img info disk.qcow2
 
 同一 Release 按架构单独发布两类运行时。
 
-- [Python](crossbuild/README.md#python-运行时) 的 `python-<target>.tar.gz` 提供静态 CPython 和标准库。解压后在目标机运行 `usr/bin/python3 -I check.py` 自检。
+- [Python](crossbuild/README.md#python-运行时) 提供静态版 `python-<target>.tar.gz` 和支持原生扩展的 `python-dynamic-<target>.tar.gz`。动态版自带 glibc 和加载器。解压后在目标机运行 `usr/bin/python3 -I check.py` 自检。
 - [JavaScript](crossbuild/README.md#javascript-运行时) 的 `js-<target>.tar.gz` 在 x86_64、aarch64、riscv64 上包含 `node`、`jsc` 和 `d8`，loongarch64 包含 `node` 和 `jsc`。请保留 `d8` 同目录下的 `snapshot_blob.bin` 和 `icudtl.dat`。i686 不发布 JS 包。
 
 - `7zip`（`7zz`）和 `lzbench` 可单独构建，详见[压缩工具及源码来源](crossbuild/README.md#压缩工具及源码来源)。
