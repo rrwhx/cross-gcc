@@ -80,9 +80,25 @@
 qemu-riscv64 ./python-rv/usr/bin/python3 -I crossbuild/packages/python/check.py
 ```
 
-构建会自动加入 zlib、bzip2、XZ、Zstd、SQLite、[libffi](https://github.com/libffi/libffi/releases/latest) 和 [OpenSSL LTS](https://openssl-library.org/source/)。`MODULE_BUILDTYPE=static` 将可用的 C 扩展内建到解释器。CI 对五个架构独立验证并发布 `python-<target>.tar.gz`，其中包含 `usr/bin/python3`、`usr/lib/pythonXY.zip`、`check.py`、版本和构建清单。请保留整个 `usr/` 布局，解压后可在包目录运行 `usr/bin/python3 -I check.py`。
+构建会自动加入 zlib、bzip2、XZ、Zstd、SQLite、[libffi](https://github.com/libffi/libffi/releases/latest) 和 [OpenSSL LTS](https://openssl-library.org/source/)。`MODULE_BUILDTYPE=static` 将可用的 C 扩展内建到解释器。CI 对五个架构独立验证并发布 `python-<target>.tar.gz`，其中包含 `usr/bin/python3`、标准库目录 `usr/lib/pythonX.Y/`、`check.py`、版本和构建清单。请解压到新目录并保留整个 `usr/` 布局，避免旧版标准库 ZIP 优先加载。
 
-这个运行包不含 pip、Tk、测试套件、开发用头文件或 CA 证书。使用 HTTPS 时需要目标系统提供可信 CA。外部二进制扩展可能需要动态链接器和相应的目标库。
+运行包保留 CPython 随附的 pip wheel，默认不安装 pip。在目标机上将运行包放到最终位置后，可在包目录中离线创建自带 pip 的虚拟环境。
+
+```bash
+usr/bin/python3 -I check.py
+usr/bin/python3 -m venv .venv
+.venv/bin/python -m pip --version
+source .venv/bin/activate
+```
+
+Fish 用户用 `source .venv/bin/activate.fish` 激活环境。如需给基础解释器安装 pip，在可写的包目录运行 `usr/bin/python3 -m ensurepip --default-pip` 即可。创建虚拟环境前无需执行这一步。移动运行包后请重新创建虚拟环境。
+
+基础解释器和虚拟环境共用随包的 CA 证书和时区数据，无需先安装 pip。
+
+- 构建时从随附的 pip wheel 提取 certifi 根证书。启动时 `sitecustomize.py` 将 `SSL_CERT_FILE` 默认设为包内的 `usr/share/ca-certificates/cacert.pem`，保留用户指定的值。使用 `python3 -S` 会跳过此设置。
+- `--fetch` 一并缓存 [tzdata 通用 wheel](https://pypi.org/project/tzdata/#files)。构建时将其解包到标准库目录，`zoneinfo` 优先查找系统时区，缺失时使用随包数据。可设 `PYTHONTZPATH=""` 仅使用包内数据。
+
+建议使用纯 Python wheel。静态解释器不保证能加载第三方二进制扩展。运行包不含 Tk、测试套件或开发用头文件。
 
 ## JavaScript 运行时
 

@@ -1,4 +1,5 @@
 """构建可搬迁的 Linux 静态 CPython 及配套标准库。"""
+import hashlib
 import os
 from pathlib import Path
 import shlex
@@ -7,6 +8,11 @@ import sys
 import artifacts
 
 HERE = Path(__file__).resolve().parent
+# 更新时核对 https://pypi.org/project/tzdata/#files 中通用 wheel 的版本和摘要。
+TZDATA_VERSION = "2026.6"
+TZDATA_WHEEL = f"tzdata-{TZDATA_VERSION}-py2.py3-none-any.whl"
+TZDATA_URL = f"https://files.pythonhosted.org/packages/py2.py3/t/tzdata/{TZDATA_WHEEL}"
+TZDATA_SHA256 = "0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec"
 
 
 def recipe(PackageDef):
@@ -15,14 +21,19 @@ def recipe(PackageDef):
         source_url="https://www.python.org/ftp/python/{ver}/Python-{ver}.tar.xz",
         build_system="custom", custom_builder="build_python", pkg_type="executable",
         program="python3", supports_shared=False,
+        install_files={"bin/python3": "/usr/bin/python3"},
         dependencies=["zlib", "bzip2", "xz", "zstd", "sqlite3", "libffi", "openssl"],
     )
 
 
-def configure(pkg, args):
-    major, minor, _ = pkg.version.split(".")
-    archive = f"lib/python{major}{minor}.zip"
-    pkg.install_files = {"bin/python3": "/usr/bin/python3", archive: f"/usr/{archive}"}
+def source(engine, pkg):
+    # 与 CPython 一同预取，构建和重放都只读取已缓存的 wheel。
+    wheel = engine.download_dir / TZDATA_WHEEL
+    tzdata = type(pkg)(name="tzdata", version=TZDATA_VERSION, source_url=TZDATA_URL)
+    tzdata.archive_source(engine.env, wheel)
+    if hashlib.sha256(wheel.read_bytes()).hexdigest() != TZDATA_SHA256:
+        raise RuntimeError(f"tzdata wheel 摘要不匹配，请检查下载缓存: {wheel}")
+    return engine._download_tar(pkg)
 
 
 def dependency_prefix(engine, work, dest):
@@ -49,8 +60,11 @@ def dependency_prefix(engine, work, dest):
 def build(engine, pkg, src, work, dest, result):
     if not sys.platform.startswith("linux") or (engine.target and "-linux-" not in engine.target):
         raise ValueError("静态 Python 配方需要 Linux 宿主和目标")
-    prefix = dependency_prefix(engine, work, dest)
     pyver = ".".join(pkg.version.split(".")[:2])
+    old_zip = dest / "usr/lib" / f"python{pyver.replace('.', '')}.zip"
+    if engine.install and old_zip.exists():
+        raise RuntimeError(f"旧标准库 {old_zip} 会优先于新版目录加载，请移走它或使用新的 --install-dir")
+    prefix = dependency_prefix(engine, work, dest)
     config = [str(src / "configure"), "--disable-shared", "--disable-test-modules", "--without-ensurepip"]
     make = ["make", f"-j{engine.jobs}"]
 
@@ -84,9 +98,16 @@ def build(engine, pkg, src, work, dest, result):
         args.extend([f"--build={os.uname().machine}-pc-linux-gnu", f"--host={engine.target}"])
     run("configure", args, target, env)
     run("build", [*make, "LINKFORSHARED=", "python", "pybuilddir.txt"], target, env)
-    run("stdlib", [sys.executable, HERE / "stdlib.py", src, target, work, pyver], work, engine.env)
+    result.inputs["tzdata"] = {"version": TZDATA_VERSION, "source_url": TZDATA_URL, "sha256": TZDATA_SHA256}
+    run("stdlib", [sys.executable, HERE / "stdlib.py", src, target, work, pyver,
+                   engine.download_dir / TZDATA_WHEEL], work, engine.env)
+    trees = [work / "lib", work / "share"]
     if engine.install:
         artifacts.install_declared(engine, pkg, work, dest)
-        # CPython 通过此目录定位 exec_prefix，即使所有扩展已内建也应保留它。
-        engine.run(["mkdir", "-p", dest / "usr/lib" / f"python{pyver}" / "lib-dynload"],
-                   env=engine.env).check_returncode()
+        engine.run(["cp", "-R", *trees, dest / "usr"], env=engine.env).check_returncode()
+    # 整棵目录一次安装，清单仍逐文件记录，包含 --no-install 的产物。
+    for tree in trees:
+        for path in tree.rglob("*"):
+            if path.is_file():
+                rel = str(path.relative_to(work))
+                pkg.install_files[rel] = f"/usr/{rel}"

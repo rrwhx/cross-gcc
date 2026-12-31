@@ -316,7 +316,8 @@ jobs:
             | `VERSIONS.txt` | 构建时间、链接方式及各架构的工具链版本 |
 
             ### Python 运行时
-            五个架构均提供独立的 Python 包。解压后在包目录执行 `usr/bin/python3 -I check.py`。保留 `usr/lib/` 中的标准库。包中不含 pip、Tk 或 CA 证书。
+            五个架构均提供独立的 Python 包。解压到新目录后，保留整个 `usr/` 布局，在包目录执行 `usr/bin/python3 -I check.py` 自检。
+            包内附带 CA 根证书、时区数据和 pip wheel，未预装 pip。运行 `usr/bin/python3 -m venv .venv` 可离线创建带 pip 的虚拟环境，或用 `usr/bin/python3 -m ensurepip --default-pip` 为基础解释器安装 pip。建议使用纯 Python wheel。包中不含 Tk。
 
             ### JavaScript 运行时
             独立的 JS 包提供 `node` 和 `jsc`。x86_64、aarch64、riscv64 还包含 V8 的 `d8`，请将 `icudtl.dat` 和 `snapshot_blob.bin` 保留在 `d8` 旁边。LoongArch64 的 Node.js 默认启用 `--jitless`。i686 不发布 JS 包。

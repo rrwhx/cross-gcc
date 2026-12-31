@@ -14,13 +14,14 @@ manifest="$root/manifests/$target.json"
 
 version=$(jq -er '.packages[] | select(.package=="python" and .success) | .version' "$manifest")
 minor=${version%.*}
-zip="python${minor/./}.zip"
-mkdir -p "$root/usr/bin" "$root/usr/lib/python$minor/lib-dynload" "$root/licenses"
+mkdir -p "$root/usr/bin" "$root/usr/lib" "$root/usr/share" "$root/licenses"
 cp "$work/install/usr/bin/python3" "$root/usr/bin/"
-cp "$work/install/usr/lib/$zip" "$root/usr/lib/"
+cp -R "$work/install/usr/lib/python$minor" "$root/usr/lib/"
+cp -R "$work/install/usr/share/ca-certificates" "$root/usr/share/"
 cp toolchain.txt "$root/manifests/"
 cp crossbuild/packages/python/check.py "$root/"
-jq -r '.packages[] | "\(.package) \(.version)"' "$manifest" > "$root/VERSIONS.txt"
+jq -r '.packages[] | "\(.package) \(.version)", (.inputs.tzdata? | select(.) | "tzdata \(.version)")' \
+    "$manifest" > "$root/VERSIONS.txt"
 while IFS=$'\t' read -r name src; do
     for doc in LICENSE LICENSE.txt COPYING COPYING.LIB; do
         if [[ -f "$src/$doc" ]]; then
@@ -36,5 +37,5 @@ if [[ "$arch" != "$(uname -m)" ]]; then
     runner=("${QEMU_DIR:+$QEMU_DIR/}qemu-$arch")
 fi
 # -I 忽略外部 PYTHONPATH 和用户目录，验证归档自带的解释器与标准库。
-timeout 180 "${runner[@]}" "$root/usr/bin/python3" -I "$root/check.py"
+timeout 180 "${runner[@]}" "$root/usr/bin/python3" -IB "$root/check.py"
 tar -czf "$root.tar.gz" "$root"
