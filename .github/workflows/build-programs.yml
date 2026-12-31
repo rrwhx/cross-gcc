@@ -12,6 +12,7 @@ on:
       - '.github/scripts/prepare-toolchain.sh'
       - '.github/scripts/package-benchmark.sh'
       - '.github/scripts/bundle-benchmarks.sh'
+      - '.github/scripts/publish-programs.sh'
       - '.github/scripts/build-js-runtime.sh'
       - '.github/scripts/build-python-runtime.sh'
       - '.github/actions/rolling-release/**'
@@ -337,10 +338,13 @@ jobs:
             done
           } > VERSIONS.txt
 
-      - name: Publish programs
-        uses: ./.github/actions/rolling-release
+      - name: Create or update Programs release
+        id: publish
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: latest-programs
+          target_commitish: ${{ github.sha }}
+          make_latest: 'false'
           name: "Cross-built Programs & Libraries"
           body: |
             ## 交叉编译的程序与库
@@ -403,3 +407,12 @@ jobs:
 
             ### 支持架构
             riscv64, aarch64, i686, x86_64, loongarch64
+
+      - name: Publish and verify Programs assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: latest-programs
+          RELEASE_ID: ${{ steps.publish.outputs.id }}
+        run: |
+          bash .github/scripts/publish-programs.sh
+          bash .github/actions/rolling-release/finalize.sh
