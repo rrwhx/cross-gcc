@@ -11,6 +11,7 @@ on:
       - 'mirrors.sh'
       - '.github/scripts/prepare-toolchain.sh'
       - '.github/scripts/package-benchmark.sh'
+      - '.github/scripts/bundle-benchmarks.sh'
       - '.github/scripts/build-js-runtime.sh'
       - '.github/scripts/build-python-runtime.sh'
       - '.github/actions/rolling-release/**'
@@ -248,12 +249,14 @@ jobs:
               --toolchain-dir "./cross-$TARGET" --work-dir "$work" -j "$(nproc)"
             bash .github/scripts/package-benchmark.sh "$pkg" "$TARGET" "$work" dist
           done
+      - name: 按目标架构汇集测试包
+        run: bash .github/scripts/bundle-benchmarks.sh "$TARGET" dist bundles
       - uses: actions/upload-artifact@v7
         with:
-          name: benchmarks-${{ matrix.target }}
-          path: dist/*.tar.gz
-          compression-level: 0
+          path: bundles/benchmarks-${{ matrix.target }}.tar
+          archive: false
           if-no-files-found: error
+          retention-days: 7
 
   release:
     needs: [build-programs, build-js, build-python, build-benchmarks]
@@ -278,7 +281,7 @@ jobs:
       - name: Download individual benchmarks
         uses: actions/download-artifact@v8
         with:
-          pattern: benchmarks-*
+          pattern: benchmarks-*.tar
           path: release/
           merge-multiple: true
 
@@ -321,14 +324,12 @@ jobs:
                 tar -xOzf "$runtime-$target.tar.gz" "$runtime-$target/VERSIONS.txt"
               done
             done
-            while read -r pkg; do
-              for arch in x86_64 aarch64 riscv64; do
-                name="$pkg-$arch-linux-gnu"
-                echo
-                echo "[$name]"
-                tar -xOzf "$name.tar.gz" "$name/VERSIONS.txt"
-              done
-            done < ../crossbuild/benchmarks.txt
+            for arch in x86_64 aarch64 riscv64; do
+              name="benchmarks-$arch-linux-gnu"
+              echo
+              echo "[$name]"
+              tar -xOf "$name.tar" "$name/VERSIONS.txt"
+            done
             for archive in js-*.tar.gz; do
               echo
               echo "[${archive%.tar.gz}]"
@@ -347,7 +348,7 @@ jobs:
             由 `crossbuild/build.py` 构建。Programs、JavaScript 和 Python 静态版均为静态链接，Python 动态版自带 glibc 和加载器。
 
             ### 独立测试包
-            每个项目分别提供 x86_64、aarch64、riscv64 版本，如 `multiload-riscv64-linux-gnu.tar.gz`。
+            请下载对应架构的 `benchmarks-<target>.tar`，内含各项目的独立 .tar.gz 和 SHA256SUMS.txt。
             解压后进入目录运行 `./run.sh`。tree-sitter 提供 C 静态库及头文件。
             [测试程序清单与示例](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/crossbuild/BENCHMARKS.md)
 

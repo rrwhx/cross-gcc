@@ -1,6 +1,16 @@
 # Linux 静态测试程序
 
-从 [latest-programs](https://github.com/rrwhx/cross-gcc/releases/tag/latest-programs) 选择架构。每个项目独立解压，进入目录执行 `./run.sh` 或直接使用 `usr/bin/`。自定义参数替换默认示例。
+从 [latest-programs](https://github.com/rrwhx/cross-gcc/releases/tag/latest-programs) 下载对应架构的 `benchmarks-<target>.tar`。外层只打包，内层保留每个项目的 .tar.gz。以 RISC-V 为例：
+
+```sh
+tar xf benchmarks-riscv64-linux-gnu.tar
+cd benchmarks-riscv64-linux-gnu
+sha256sum -c SHA256SUMS.txt
+tar xzf multiload-riscv64-linux-gnu.tar.gz
+./multiload-riscv64-linux-gnu/run.sh
+```
+
+单包解压后可直接使用 `usr/bin/`。自定义参数替换默认示例。
 
 | 包 | 示例或说明 |
 |---|---|

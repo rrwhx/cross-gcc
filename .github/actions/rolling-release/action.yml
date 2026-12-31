@@ -22,7 +22,7 @@ runs:
       run: |
         cd release || exit 1
         shopt -s nullglob
-        packages=(*.tar.gz *.tar.xz)
+        packages=(*.tar.gz *.tar.xz *.tar)
         [[ ${#packages[@]} -gt 0 ]] || { echo "::error::没有待发布的包"; exit 1; }
         for file in "${packages[@]}" VERSIONS.txt; do
           [[ -s "$file" ]] || { echo "::error::缺少发布文件或文件为空: $file"; exit 1; }
