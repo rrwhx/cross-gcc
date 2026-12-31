@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [riscv64-linux-gnu, aarch64-linux-gnu, i686-linux-gnu, x86_64-linux-gnu, loongarch64-linux-gnu]
+        target: &program_targets [riscv64-linux-gnu, aarch64-linux-gnu, i686-linux-gnu, x86_64-linux-gnu, loongarch64-linux-gnu]
     env:
       TARGET: ${{ matrix.target }}
       PACKAGE: programs-${{ matrix.target }}
@@ -144,7 +144,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [riscv64-linux-gnu, aarch64-linux-gnu, i686-linux-gnu, x86_64-linux-gnu, loongarch64-linux-gnu]
+        target: *program_targets
     env:
       TARGET: ${{ matrix.target }}
     steps:

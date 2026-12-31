@@ -4,7 +4,6 @@ set -euo pipefail
 source ./lib.sh
 
 target=${1:?缺少目标三元组}
-arch=${target%%-*}
 root="python-$target"
 work="$RUNNER_TEMP/$root"
 manifest="$root/manifests/$target.json"
@@ -32,8 +31,9 @@ done < <(jq -r '.packages[] | [.package, .source_dir] | @tsv' "$manifest")
 
 verify_static_binaries --require "$root/usr/bin/python3"
 runner=()
-if [[ "$arch" != "$(uname -m)" ]]; then
-    [[ "$arch" != i686 ]] || arch=i386
+arch=$(qemu_arch_name "${target%%-*}")
+host_arch=$(qemu_arch_name "$(uname -m)")
+if [[ "$arch" != "$host_arch" ]]; then
     runner=("${QEMU_DIR:+$QEMU_DIR/}qemu-$arch")
 fi
 # -I 忽略外部 PYTHONPATH 和用户目录，验证归档自带的解释器与标准库。

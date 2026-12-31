@@ -57,6 +57,19 @@ def dependency_prefix(engine, work, dest):
     return stage / "usr"
 
 
+def install_runtime(engine, pkg, work, dest):
+    """整树安装标准库和证书，清单仍逐文件记录，包括 --no-install 的产物。"""
+    trees = [work / "lib", work / "share"]
+    if engine.install:
+        artifacts.install_declared(engine, pkg, work, dest)
+        engine.run(["cp", "-R", *trees, dest / "usr"], env=engine.env).check_returncode()
+    for tree in trees:
+        for path in tree.rglob("*"):
+            if path.is_file():
+                rel = str(path.relative_to(work))
+                pkg.install_files[rel] = f"/usr/{rel}"
+
+
 def build(engine, pkg, src, work, dest, result):
     if not sys.platform.startswith("linux") or (engine.target and "-linux-" not in engine.target):
         raise ValueError("静态 Python 配方需要 Linux 宿主和目标")
@@ -101,13 +114,4 @@ def build(engine, pkg, src, work, dest, result):
     result.inputs["tzdata"] = {"version": TZDATA_VERSION, "source_url": TZDATA_URL, "sha256": TZDATA_SHA256}
     run("stdlib", [sys.executable, HERE / "stdlib.py", src, target, work, pyver,
                    engine.download_dir / TZDATA_WHEEL], work, engine.env)
-    trees = [work / "lib", work / "share"]
-    if engine.install:
-        artifacts.install_declared(engine, pkg, work, dest)
-        engine.run(["cp", "-R", *trees, dest / "usr"], env=engine.env).check_returncode()
-    # 整棵目录一次安装，清单仍逐文件记录，包含 --no-install 的产物。
-    for tree in trees:
-        for path in tree.rglob("*"):
-            if path.is_file():
-                rel = str(path.relative_to(work))
-                pkg.install_files[rel] = f"/usr/{rel}"
+    install_runtime(engine, pkg, work, dest)
