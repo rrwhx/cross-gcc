@@ -50,7 +50,7 @@ jobs:
             ca-certificates git curl file xz-utils bzip2
           )
           host_deps=(
-            libglib2.0-dev libpixman-1-dev libslirp-dev libfdt-dev libcap-ng-dev libattr1-dev
+            libglib2.0-dev libslirp-dev libfdt-dev libcap-ng-dev libattr1-dev
             zlib1g-dev libzstd-dev liblzma-dev liblzo2-dev libbz2-dev
             libaio-dev liburing-dev libnuma-dev libseccomp-dev libfuse3-dev
             libpng-dev libjpeg-dev libncurses-dev libcapstone-dev libgmp-dev nettle-dev
@@ -121,7 +121,7 @@ jobs:
             | System | 启动 aarch64、i386、loongarch64、riscv64 和 x86_64 虚拟机，含固件、网卡 ROM 和键盘映射 |
             | Utils | 磁盘工具 `qemu-img`、`qemu-io`、`qemu-nbd` 和 `qemu-storage-daemon` |
 
-            系统模拟器请保留 `bin/` 和 `share/qemu/` 的相对位置。支持 SLIRP、9P 和 VNC。静态构建不支持 TCG 动态插件。
+            系统模拟器请保留 `bin/` 和 `share/qemu/` 的相对位置。支持 SLIRP 和 9P。静态包关闭 Pixman 和 VNC，不支持 TCG 动态插件。
 
             ```bash
             package="qemu-linux-$(uname -m)"

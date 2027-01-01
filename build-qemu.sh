@@ -57,6 +57,7 @@ usage() {
      --no-deps       跳过系统依赖安装 (默认)
      --static        静态链接宿主可执行文件，需提供所用依赖的静态库。
                      系统模拟仍需固件和键盘映射，静态构建不支持 TCG 插件。
+                     默认关闭 Pixman 和依赖它的 VNC。具备静态库时可用 -- --enable-pixman 开启。
                      默认构建/安装目录追加 -static 后缀。macOS 不支持此选项。
      --              后续参数原样传给 QEMU configure，例如 --enable-tools
   -h,--help          显示帮助
@@ -170,7 +171,22 @@ detect_pm() {
     fi
 }
 
+# 静态构建时，只有动态库的 Pixman 也可能通过配置探测，最终导致链接失败。
+pixman=auto
+for option in "${configure_extra_args[@]}"; do
+    case $option in
+        --enable-pixman) pixman=enabled ;;
+        --disable-pixman) pixman=disabled ;;
+    esac
+done
+if [[ $STATIC_BUILD == true && $pixman == auto ]]; then
+    pixman=disabled
+    configure_extra_args+=(--disable-pixman)
+fi
+
 install_deps_apt() {
+    local extra=()
+    [[ $pixman == disabled ]] || extra+=(libpixman-1-dev)
     step "通过 apt-get 安装构建依赖"
     export DEBIAN_FRONTEND=noninteractive
     $SUDO apt-get update
@@ -180,13 +196,14 @@ install_deps_apt() {
         build-essential pkg-config ca-certificates git \
         python3 python3-pip python3-venv python3-tomli \
         ninja-build meson \
-        libglib2.0-dev libpixman-1-dev libslirp-dev \
+        libglib2.0-dev "${extra[@]}" libslirp-dev \
         zlib1g-dev libfdt-dev libcap-ng-dev libattr1-dev \
         flex bison
 }
 
 install_deps_yum() {
-    local pm="$1"
+    local pm="$1" extra=()
+    [[ $pixman == disabled ]] || extra+=(pixman-devel)
     step "通过 $pm 安装构建依赖"
     local DNF_OPTS=(--setopt=*.skip_if_unavailable=True --setopt=timeout=15)
 
@@ -203,7 +220,7 @@ install_deps_yum() {
     $SUDO "$pm" "${DNF_OPTS[@]}" install -y \
         make gcc gcc-c++ pkgconfig python3 python3-pip git \
         ninja-build meson \
-        glib2-devel pixman-devel \
+        glib2-devel "${extra[@]}" \
         zlib-devel libfdt-devel libcap-ng-devel libattr-devel \
         flex bison ca-certificates
     $SUDO "$pm" "${DNF_OPTS[@]}" install -y libslirp-devel \

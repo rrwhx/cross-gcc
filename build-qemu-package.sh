@@ -51,7 +51,7 @@ extract_source_archive "$src.tar.xz" "$src"
 "$repo/build-qemu.sh" -j "$JOBS" --src-dir "$src" --build-dir build-qemu --install-dir install-qemu \
     --static --targets "$(IFS=,; echo "${targets[*]}")" -- \
     "${cross_args[@]}" --disable-download --enable-tools --enable-tcg --enable-kvm \
-    --enable-slirp --enable-virtfs --enable-vnc \
+    --enable-slirp --enable-virtfs --disable-vnc \
     --disable-gio --disable-curl --disable-libiscsi --disable-libusb --disable-usb-redir
 
 stage=$(mktemp -d "$out/.qemu.XXXXXXXX")
@@ -77,7 +77,7 @@ for program in "${programs[@]}"; do
     install -s --strip-program="$strip_program" -m 755 "install-qemu/bin/$program" "$bin/"
 done
 
-# QEMU 按 bin/ 的相对位置查找固件、网卡 ROM 和 VNC 键盘映射。
+# QEMU 按 bin/ 的相对位置查找固件、网卡 ROM 和键盘映射。
 firmware=install-qemu/share/qemu
 cp -a "$firmware"/{keymaps,bios*.bin,vgabios*.bin,kvmvapic.bin,linuxboot_dma.bin} \
     "$firmware"/{multiboot_dma.bin,pvh.bin,qboot.rom,efi-*.rom,pxe-*.rom,opensbi-*.bin} "$data/"

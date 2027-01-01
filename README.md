@@ -588,10 +588,10 @@ CI 跳过 SHA256 一致的附件，逐个上传有变化的包，再上传 `VERS
 | 组件 | 内容 |
 |---|---|
 | User | 六个 Linux 用户态模拟器，支持 aarch64、i386、loongarch64、riscv32、riscv64 和 x86_64 |
-| System | 五个系统模拟器，支持 aarch64、i386、loongarch64、riscv64 和 x86_64，附带启动固件、网卡 ROM 和 VNC 键盘映射 |
+| System | 五个系统模拟器，支持 aarch64、i386、loongarch64、riscv64 和 x86_64，附带启动固件、网卡 ROM 和键盘映射 |
 | Utils | `qemu-img`、`qemu-io`、`qemu-nbd` 和 `qemu-storage-daemon` |
 
-动态链接的目标程序仍需目标架构的加载器和运行库。系统模拟器支持 TCG、SLIRP 用户态网络、9P 和 VNC。使用 KVM 还需要宿主机支持并允许访问 `/dev/kvm`。使用 TCG 插件时，请通过 `build-qemu.sh` 构建动态链接版本。
+动态链接的目标程序仍需目标架构的加载器和运行库。系统模拟器支持 TCG、SLIRP 用户态网络和 9P。静态发布包关闭 Pixman 和 VNC。使用 KVM 还需要宿主机支持并允许访问 `/dev/kvm`。使用 TCG 插件时，请通过 `build-qemu.sh` 构建动态链接版本。
 
 ```bash
 package="qemu-linux-$(uname -m)"
