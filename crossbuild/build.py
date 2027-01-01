@@ -185,6 +185,10 @@ class PackageDef:
         """共用 Bash 镜像和下载逻辑。预览或命中缓存时只展开首选地址。"""
         group = self.name if self.archive_ext else "direct"
         path = self.archive_name if self.archive_ext else self.source_url.replace("{ver}", self.version)
+        # 复用工具链的 GNU 镜像列表，主站连接超时时继续尝试同名归档。
+        gnu = "https://ftp.gnu.org/gnu/"
+        if group == "direct" and path.startswith(gnu):
+            group, path = "gnu", path.removeprefix(gnu)
         cmd = ["bash", "-c", r"""
             set -euo pipefail
             source "$1"
