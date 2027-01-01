@@ -95,6 +95,7 @@ def arguments(projects):
 
 常用命令
   ./download-releases.py --list
+  ./download-releases.py -r latest-qemu --check-dir ./release
   ./download-releases.py
   ./download-releases.py -r latest-programs
   ./download-releases.py -r latest-programs -p python
@@ -128,6 +129,8 @@ def arguments(projects):
                       help="输出目录，默认 ./downloads/releases")
     opts.add_argument("-l", "--list", "--dry-run", action="store_true", help="在线列出匹配附件及可用的大小信息，不写文件")
     opts.add_argument("--force", action="store_true", help="重新下载并校验，即使本地已有相同文件")
+    opts.add_argument("--check-dir", type=Path, metavar="DIR",
+                      help="离线核对单个标签的完整附件名，需指定 -r TAG，不下载文件")
     args = p.parse_args()
     for key in ("release", "arch", "package", "file"):
         items = getattr(args, key)
@@ -136,6 +139,11 @@ def arguments(projects):
             if not all(values):
                 p.error(f"--{key} 不能包含空值")
             setattr(args, key, values)
+    if args.check_dir is not None:
+        if not args.release or len(args.release) != 1 or args.release[0] not in RELEASES:
+            p.error("--check-dir 需要用 -r 指定一个完整的发布标签")
+        if args.arch or args.package or args.file or args.list or args.force:
+            p.error("--check-dir 不能与筛选、列出或强制下载选项同时使用")
     if args.arch:
         args.arch = {ALIASES.get(x, x) for x in args.arch}
         if args.arch - set(ARCHES):
@@ -311,14 +319,29 @@ def size_text(size):
     return f"{size / 1048576:.2f} MiB"
 
 
+def check_inventory(tag, folder):
+    """用下载脚本的包名表检查实际产物，避免 CI 漏包后误删已有附件。"""
+    expected = {"VERSIONS.txt", "SHA256SUMS.txt"}
+    for names in RELEASES[tag].values():
+        expected.update(names)
+    actual = {path.name for path in folder.iterdir() if path.is_file()}
+    for name in sorted(expected - actual):
+        print(f"[缺少] {tag}/{name}", file=sys.stderr)
+    for name in sorted(actual - expected):
+        print(f"[多余] {tag}/{name}", file=sys.stderr)
+    return int(actual != expected)
+
+
 def main():
     projects = BENCHMARK_FILE.read_text(encoding="utf-8").split() if BENCHMARK_FILE.is_file() else []
     args = arguments(projects)
     try:
+        if args.check_dir is not None:
+            return check_inventory(args.release[0], args.check_dir)
         items = list(releases(args.release))
         plan = list(select(items, args))
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as exc:
-        print("无法读取 GitHub Release 列表", exc, file=sys.stderr)
+        print("无法读取发布文件列表", exc, file=sys.stderr)
         return 1
     available = {item["tag_name"] for item in items}
     for tag in args.release:

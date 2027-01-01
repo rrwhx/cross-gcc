@@ -138,17 +138,7 @@ QEMU_ARCH=$(qemu_arch_name "${TARGET%%-*}")
 
 QEMU=""
 if [[ "$RUN_MODE" != none ]]; then
-    for cand in \
-        ${QEMU_DIR:+"$QEMU_DIR/qemu-$QEMU_ARCH"} \
-        "qemu-$QEMU_ARCH" \
-        "qemu-$QEMU_ARCH-static"; do
-        if [[ "$cand" == */* ]]; then
-            [[ -x "$cand" ]] && { QEMU="$cand"; break; }
-        elif command -v "$cand" >/dev/null 2>&1; then
-            QEMU="$(command -v "$cand")"; break
-        fi
-    done
-    if [[ -z "$QEMU" ]]; then
+    if ! QEMU=$(find_qemu_user "$QEMU_ARCH" "$QEMU_DIR"); then
         warn "未找到 qemu-$QEMU_ARCH，将仅编译不运行 (可用 build-qemu.sh 构建，或 --qemu-dir 指定)"
     else
         info "qemu-user: $QEMU"

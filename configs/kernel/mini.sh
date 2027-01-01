@@ -1,115 +1,11 @@
 #!/usr/bin/env bash
-# 为指定架构生成 QEMU virt 最小内核配置并构建
-set -uo pipefail
+# 由 build-kernel.sh 在架构默认配置上裁剪，再启用 QEMU 启动所需的驱动。
 
-# 获取公共配置和日志函数。
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-source "$SCRIPT_DIR/lib.sh"
-
-# ---------------------------------------------------------------------------
-# 路径和并发可通过环境变量或命令行覆盖。
-# ---------------------------------------------------------------------------
-SRC_DIR="${SRC_DIR:-}"
-TOOLCHAIN_DIR="${TOOLCHAIN_DIR:-}"
-TARGET="${TARGET:-}"
-WORK_DIR="${WORK_DIR:-$PWD}"
-BUILD_DIR="${BUILD_DIR:-}"
-CROSS_COMPILE="${CROSS_COMPILE:-}"
-CONFIG_ONLY=false
-DEFCONFIG_OUTPUT_FILE="${DEFCONFIG_OUTPUT_FILE:-}"
-ARCH=""
-
-usage() {
-    cat <<EOF
-用法: $(basename "$0") --arch ARCH [选项]
-
-生成内建 VirtIO 驱动的最小内核配置并构建
-
-  --src-dir DIR        已有 Linux 源码树根目录，含顶层 Makefile (必填，或设置 SRC_DIR)
-  --arch ARCH          目标架构 (riscv64|aarch64|i686|x86_64|loongarch64)
-  --toolchain-dir DIR  工具链根目录，含 bin/<target>-gcc (或设置 TOOLCHAIN_DIR)
-  --target TRIPLE      工具链目标三元组，与 --toolchain-dir 同时使用 (或设置 TARGET)
-  --cross-compile P    显式交叉编译前缀 (或设置 CROSS_COMPILE)，与 --toolchain-dir/--target 二选一
-                      必须指定 --toolchain-dir/--target 或 --cross-compile
-  --work-dir DIR       构建目录父路径 (默认: \$WORK_DIR 或 $WORK_DIR)
-  --build-dir DIR      构建输出目录 (默认: <work-dir>/build-kernel-<arch>)
-  -j, --jobs N         并行编译线程数 (默认: $JOBS)
-  --config-only        只生成 .config, 不编译
-  --savedefconfig F    构建后执行 make savedefconfig 并把结果复制到 F
-  -h, --help           显示帮助
-
-示例:
-  $(basename "$0") --src-dir ./downloads/linux-7.2.2 --toolchain-dir ./cross-riscv64-linux-gnu --target riscv64-linux-gnu --arch riscv64
-  $(basename "$0") --src-dir ./downloads/linux-7.2.2 --cross-compile aarch64-linux-gnu- --config-only --arch aarch64
-  SRC_DIR=~/src/linux CROSS_COMPILE=loongarch64-linux-gnu- $(basename "$0") --arch loongarch64
-EOF
-    exit 0
-}
-
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --src-dir)        require_option_value "$@"; SRC_DIR="$2"; shift 2;;
-        --arch)           require_option_value "$@"; ARCH="$2"; shift 2;;
-        --toolchain-dir)  require_option_value "$@"; TOOLCHAIN_DIR="$2"; shift 2;;
-        --target)         require_option_value "$@"; TARGET="$2"; shift 2;;
-        --cross-compile)  require_option_value "$@"; CROSS_COMPILE="$2"; shift 2;;
-        --work-dir)       require_option_value "$@"; WORK_DIR="$2"; shift 2;;
-        --build-dir)      require_option_value "$@"; BUILD_DIR="$2"; shift 2;;
-        -j|--jobs)        require_option_value "$@"; require_positive_integer "$1" "$2"; JOBS="$2"; shift 2;;
-        --config-only)    CONFIG_ONLY=true; shift;;
-        --savedefconfig)  require_option_value "$@"; DEFCONFIG_OUTPUT_FILE="$2"; shift 2;;
-        -h|--help)        usage;;
-        *)                error "未知选项: $1";;
-    esac
-done
-
-require_positive_integer "构建并发数" "$JOBS"
-[[ -n "$ARCH" ]] || error "--arch 参数为必需"
-[[ -n "$SRC_DIR" ]] || error "必须指定 --src-dir 或设置 SRC_DIR"
-[[ -d "$SRC_DIR" ]] || error "内核源码不存在: $SRC_DIR"
-SRC_DIR="$(cd "$SRC_DIR" && pwd -P)"
-
-case "$ARCH" in
-    riscv64|aarch64|i686|x86_64|loongarch64) KERNEL_ARCH=$(kernel_arch_name "$ARCH") ;;
-    *) echo "不支持的架构: $ARCH"; exit 1 ;;
-esac
-
-if [[ -n "$TOOLCHAIN_DIR" || -n "$TARGET" ]]; then
-    [[ -z "$CROSS_COMPILE" ]] || error "--cross-compile 与 --toolchain-dir/--target 不能同时使用"
-    [[ -n "$TOOLCHAIN_DIR" && -n "$TARGET" ]] || error "--toolchain-dir 和 --target 必须同时使用"
-    [[ "${TARGET%%-*}" == "$ARCH" ]] || error "--target 与 --arch 不匹配: $TARGET / $ARCH"
-    [[ -d "$TOOLCHAIN_DIR/bin" ]] || error "工具链 bin 目录不存在: $TOOLCHAIN_DIR/bin"
-    TOOLCHAIN_DIR="$(cd "$TOOLCHAIN_DIR" && pwd -P)"
-    CROSS_COMPILE="$TOOLCHAIN_DIR/bin/$TARGET-"
-fi
-[[ -n "$CROSS_COMPILE" ]] || error "必须指定 --cross-compile 或 --toolchain-dir/--target"
-if [[ "$CROSS_COMPILE" == */* ]]; then
-    cross_bin_dir="$(dirname "$CROSS_COMPILE")"
-    [[ -d "$cross_bin_dir" ]] || error "交叉编译器目录不存在: $cross_bin_dir"
-    CROSS_COMPILE="$(cd "$cross_bin_dir" && pwd -P)/$(basename "$CROSS_COMPILE")"
-fi
-BUILD_DIR="${BUILD_DIR:-$WORK_DIR/build-kernel-$ARCH}"
-
-command -v "${CROSS_COMPILE}gcc" >/dev/null 2>&1 || \
-    error "找不到交叉编译器: ${CROSS_COMPILE}gcc"
-
-canonicalize_dirs WORK_DIR BUILD_DIR
-make_cmd=("${MAKE:-make}" -C "$SRC_DIR" "O=$BUILD_DIR" "ARCH=$KERNEL_ARCH" "CROSS_COMPILE=$CROSS_COMPILE")
-
-echo "ARCH=$ARCH (KERNEL_ARCH=$KERNEL_ARCH)"
-echo "SRC_DIR=$SRC_DIR"
-echo "CROSS_COMPILE=$CROSS_COMPILE"
-echo "BUILD_DIR=$BUILD_DIR"
-
-"${make_cmd[@]}" "$(kernel_defconfig_target "$ARCH")" >/dev/null || exit 1
-
-config_cmd=("$SRC_DIR/scripts/config" --file "$BUILD_DIR/.config")
-
-# ---- 通用裁剪(与 riscv_qemu_virt_min_defconfig 同思路) ----
+# I3C 会重新选中 I2C，连带引入开发板上的电源、时钟等设备。
 "${config_cmd[@]}" -e EXPERT \
    -d NET -d ETHERNET -d NETDEVICES -d WLAN -d WIRELESS \
    -d USB_SUPPORT -d SOUND -d DRM -d FB -d FB_CORE -d VT -d HID_SUPPORT -d INPUT -d SERIO \
-   -d I2C -d SPI -d GPIOLIB -d MMC -d SCSI -d ATA -d MD -d NEW_LEDS -d RTC_CLASS \
+   -d I3C -d I2C -d SPI -d GPIOLIB -d MMC -d SCSI -d ATA -d MD -d NEW_LEDS -d RTC_CLASS \
    -d WATCHDOG -d REGULATOR -d THERMAL -d CPU_FREQ -d CPU_IDLE -d HWMON -d IIO -d MTD \
    -d VIRTIO_MENU -d DMADEVICES -d MAILBOX -d PWM -d IOMMU_SUPPORT -d VFIO \
    -d VIRTUALIZATION -d STAGING -d DAX -d EXTCON -d MEMORY -d PHY_CLASS -d NVMEM \
@@ -165,14 +61,17 @@ riscv64)
        -e PARAVIRT -d PM -d HOTPLUG_CPU \
        -d SPARSEMEM_MANUAL -e FLATMEM_MANUAL \
        -d ERRATA_ANDES -d ERRATA_SIFIVE -d ERRATA_THEAD -d RISCV_ISA_XTHEADVECTOR \
-       -d ARCH_ANDES -d ARCH_ANLOGIC -d ARCH_CANAAN -d ARCH_MICROCHIP -d ARCH_SIFIVE \
-       -d ARCH_SOPHGO -d ARCH_SPACEMIT -d ARCH_STARFIVE -d ARCH_SUNXI \
-       -d ARCH_TENSTORRENT -d ARCH_THEAD -d SOC_STARFIVE >/dev/null
+       -d RCU_TRACE -e ARCH_VIRT -d SOC_STARFIVE >/dev/null
+    # 跟随上游新增的 SoC 平台，只保留 QEMU virt。
+    for opt in $(awk '$1 == "config" && $2 ~ /^ARCH_/ && $2 != "ARCH_VIRT" {print $2}' "$SRC_DIR/arch/riscv/Kconfig.socs"); do
+        "${config_cmd[@]}" -d "$opt"
+    done
     ;;
 aarch64)
     # 控制台: PL011 (ttyAMA0), 依赖 ARM_AMBA; 关机: PSCI(内建)
     "${config_cmd[@]}" -e ARM_AMBA -e SERIAL_AMBA_PL011 -e SERIAL_AMBA_PL011_CONSOLE \
        -d SERIAL_8250 -d PCI -d ACPI -d EFI \
+       -d AUXDISPLAY -d DMABUF_HEAPS -d CRYPTO_KRB5 -d CRYPTO_KRB5ENC \
        -d ARM_SMMU -d ARM_SMMU_V3 -d ARM_PMU -d ARM_SDE_INTERFACE \
        -d ARM64_SME -d ARM64_PTR_AUTH -d ARM64_BTI -d ARM64_MTE \
        -d SHADOW_CALL_STACK -d UNMAP_KERNEL_AT_EL0 -d MITIGATE_SPECTRE_BRANCH_HISTORY \
@@ -217,14 +116,14 @@ loongarch64)
        -e ACPI -e PCI -d EFI_STUB \
        -d ACPI_BATTERY -d ACPI_AC -d ACPI_FAN -d ACPI_THERMAL -d ACPI_VIDEO \
        -d ACPI_DOCK -d ACPI_TABLE_UPGRADE \
-       -d ACPI_IPMI -d ACPI_PCI_SLOT -d ACPI_BGRT -d ACPI_SPCR_TABLE \
+       -d ACPI_WMI -d ACPI_IPMI -d ACPI_PCI_SLOT -d ACPI_BGRT -d ACPI_SPCR_TABLE \
        -d EFI_BOOTLOADER_CONTROL -d EFI_CAPSULE_LOADER -d EFI_TEST \
        -d PCI_IOV -d HOTPLUG_CPU \
        -d PCIEPORTBUS -d PCIEASPM -d HOTPLUG_PCI >/dev/null
     ;;
 esac
 
-"${make_cmd[@]}" olddefconfig >/dev/null || exit 1
+build_step kernel_mini_olddefconfig "$LOG_DIR" "${make_cmd[@]}" olddefconfig
 
 # ---- 二次收敛: 处理被 select/choice 翻回来的项 ----
 # 注: 本版本内核 PREEMPT_NONE 仅限 ARCH_NO_PREEMPT 架构;
@@ -234,29 +133,8 @@ esac
    -d PREEMPT -d PREEMPT_DYNAMIC -d PREEMPT_VOLUNTARY -e PREEMPT_LAZY >/dev/null
 
 # 先收敛裁剪结果，再启用启动包需要的驱动，避免带回 defconfig 中的整套设备。
-configure_kernel_builtins "$SRC_DIR" "$BUILD_DIR" "$KERNEL_ARCH" "$CROSS_COMPILE" "$BUILD_DIR"
+configure_kernel_builtins "$SRC_DIR" "$BUILD_DIR" "$KERNEL_ARCH" "$CROSS_COMPILE" "$LOG_DIR"
 grep -qx 'CONFIG_BLK_DEV_LOOP_MIN_COUNT=0' "$BUILD_DIR/.config" || error "未能关闭 loop 设备预创建"
-echo "--- 关键项校验:"
-grep -E '^CONFIG_(PREEMPT|PREEMPT_NONE|PREEMPT_LAZY|CGROUPS|CPU_FREQ|SMP|SCHED_AUTOGROUP)=y' "$BUILD_DIR/.config"
-
-if $CONFIG_ONLY; then
-    echo "=== $ARCH config done (--config-only, 跳过编译) ==="
-    exit 0
-fi
-
-echo "=== $ARCH config done, building... ==="
-"${make_cmd[@]}" -j"$JOBS" > "$BUILD_DIR/build.log" 2>&1
-rc=$?
-if [ $rc -ne 0 ]; then
-    echo "BUILD FAIL ($ARCH), last lines:"
-    tail -20 "$BUILD_DIR/build.log"
-    exit $rc
-fi
-echo "BUILD OK ($ARCH)"
-ls -la "$BUILD_DIR/arch/$KERNEL_ARCH/boot/" "$BUILD_DIR/vmlinux" 2>/dev/null | grep -E 'Image|vmlinux' | head -5
-
-if [[ -n "$DEFCONFIG_OUTPUT_FILE" ]]; then
-    "${make_cmd[@]}" savedefconfig >/dev/null 2>&1 && \
-        cp "$BUILD_DIR/defconfig" "$DEFCONFIG_OUTPUT_FILE" && \
-        echo "savedefconfig -> $DEFCONFIG_OUTPUT_FILE ($(wc -l < "$DEFCONFIG_OUTPUT_FILE") 行)"
+if grep -qx 'CONFIG_MODULES=y' "$BUILD_DIR/.config"; then
+    error "最小内核不应启用 CONFIG_MODULES"
 fi

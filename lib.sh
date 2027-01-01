@@ -402,6 +402,28 @@ build_step() {
     fi
 }
 
+# 由各 GCC 入口选择目标和组件，工作目录的变化只在子进程内生效。
+build_binutils() (
+    local src=$1 build=$2 logs=$3 static=$4
+    shift 4
+    local configure_args=("$@") make_args=()
+    if [[ $static == true ]]; then
+        configure_args+=(--disable-shared)
+        make_args=(LDFLAGS=-all-static)
+    fi
+
+    step "=== 构建 Binutils ==="
+    mkdir -p "$build"
+    cd "$build" || error "无法进入构建目录: $build"
+    build_step configure "$logs" "$src/configure" "${configure_args[@]}"
+    # libtool 需要 -all-static，但 configure 直接调用 gcc，不认识此选项。
+    if [[ $static == true ]]; then
+        build_step configure-host "$logs" make -j"$JOBS" configure-host
+    fi
+    build_step build "$logs" make -j"$JOBS" "${make_args[@]}"
+    build_step install "$logs" make install-strip "${make_args[@]}"
+)
+
 # 两种启动包共用以下配置，可通过附加参数指定更多内建项。
 configure_kernel_builtins() {
     local src="$1" build="$2" arch="$3" cross="$4" logs="$5"
@@ -445,6 +467,24 @@ configure_kernel_builtins() {
     done
 }
 
+# 解析编译前缀。末尾的 "-" 属于文件名前缀，目录切换前只对其父目录取绝对路径。
+resolve_cross_compile() {
+    local -n prefix=$1
+    local arch=$2 toolchain=$3 target=$4 dir
+    if [[ -n $toolchain || -n $target ]]; then
+        [[ -z $prefix ]] || error "--cross-compile 与 --toolchain-dir/--target 不能同时使用"
+        [[ -n $toolchain && -n $target ]] || error "--toolchain-dir 和 --target 必须同时使用"
+        [[ ${target%%-*} == "$arch" ]] || error "--target 与 --arch 不匹配: $target / $arch"
+        prefix="$toolchain/bin/$target-"
+    fi
+    [[ -n $prefix ]] || error "必须指定 --cross-compile 或 --toolchain-dir/--target"
+    if [[ $prefix == */* ]]; then
+        dir=$(cd -- "$(dirname "$prefix")" && pwd -P) || error "交叉编译器目录不存在: $prefix"
+        prefix="$dir/${prefix##*/}"
+    fi
+    command -v "${prefix}gcc" >/dev/null || error "找不到交叉编译器: ${prefix}gcc"
+}
+
 # 从实际编译器和目标头文件读取版本，避免混用滚动发布中其他批次的版本说明。
 toolchain_versions() {
     local prefix=$1 toolchain=$2 gcc_ver ld_ver glibc_ver target
@@ -475,6 +515,21 @@ qemu_arch_name() {
         i[3456]86) echo i386 ;;
         *)         echo "$1" ;;
     esac
+}
+
+# 先查指定目录，再查 PATH，同一位置兼容普通名称和 -static 后缀。
+find_qemu_user() {
+    local name dir=${2:-} file
+    name="qemu-$(qemu_arch_name "$1")"
+    if [[ -n $dir ]]; then
+        for file in "$dir/$name" "$dir/$name-static"; do
+            if [[ -f $file && -x $file ]]; then
+                realpath "$file"
+                return
+            fi
+        done
+    fi
+    type -P "$name" || type -P "$name-static"
 }
 
 # 内核、UAPI 头文件和外部模块共用 Kbuild 架构名。
@@ -508,17 +563,25 @@ kernel_image_name() {
     esac
 }
 
+# 启动脚本与冒烟测试共用机器、CPU 和串口的默认值。
+qemu_boot_defaults() {
+    local -n _machine=$2 _cpu=$3 _console=$4
+    _machine=virt
+    _console=ttyS0
+    case "$1" in
+        i686)        _machine=q35; _cpu=qemu32 ;;
+        x86_64)      _machine=q35; _cpu=Haswell ;;
+        aarch64)     _cpu=neoverse-n2; _console=ttyAMA0 ;;
+        riscv64)     _cpu=rva23s64 ;;
+        loongarch64) _cpu=la464 ;;
+        *) error "不支持的启动包架构: $1" ;;
+    esac
+}
+
 # 为启动包生成独立的宿主机脚本，固定目标架构和包内镜像名。
 write_qemu_boot_script() {
-    local arch="$1" bundle="$2" machine=virt cpu kernel console=ttyS0
-    case "$arch" in
-        i686)        machine=q35; cpu=qemu32 ;;
-        x86_64)      machine=q35; cpu=Haswell ;;
-        aarch64)     cpu=neoverse-n2; console=ttyAMA0 ;;
-        riscv64)     cpu=rva23s64 ;;
-        loongarch64) cpu=la464 ;;
-        *) error "不支持的启动包架构: $arch" ;;
-    esac
+    local arch="$1" bundle="$2" machine cpu kernel console
+    qemu_boot_defaults "$arch" machine cpu console
     kernel=$(kernel_image_name "$arch")
     [[ -s "$bundle/boot/$kernel" && -s "$bundle/boot/initrd.cpio" ]] || error "启动包的 boot/ 缺少 $kernel 或 initrd.cpio"
 

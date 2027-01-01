@@ -67,7 +67,8 @@ runner=()
 arch=$(qemu_arch_name "${target%%-*}")
 if [[ $arch != "$(qemu_arch_name "$(uname -m)")" ]]; then
     [[ $run == yes ]] || { info "跳过跨架构运行，可用 --run 启用"; exit 0; }
-    runner=("${qemu_dir:+$qemu_dir/}qemu-$arch")
+    qemu=$(find_qemu_user "$arch" "$qemu_dir") || error "未找到 qemu-$arch"
+    runner=("$qemu")
 fi
 tmp=$(mktemp -d)
 trap 'assert_safe_to_delete "$tmp" && rm -rf -- "$tmp"' EXIT

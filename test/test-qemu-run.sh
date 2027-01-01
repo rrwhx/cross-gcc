@@ -27,15 +27,15 @@ STRICT=false
 ALL_ARCHS=(aarch64 loongarch64 riscv64 i686 x86_64)
 
 build_qemu_cmd() {
-    local arch="$1" kernel="$2" initrd="$3" machine=virt cpu console_args
+    local arch="$1" kernel="$2" initrd="$3" machine cpu console console_args
+    qemu_boot_defaults "$arch" machine cpu console
+    console_args="console=$console"
+    # 冒烟测试保留早期串口输出，x86_64 使用较低的 CPU 基线。
     case "$arch" in
-        aarch64)     cpu=neoverse-n2; console_args="console=ttyAMA0" ;;
-        loongarch64) cpu=la464; console_args="console=ttyS0" ;;
-        riscv64)     cpu=rva23s64; console_args="earlycon=sbi console=ttyS0" ;;
-        i686)        machine=q35; cpu=qemu32; console_args="earlyprintk=ttyS0,115200 console=ttyS0" ;;
-        x86_64)      machine=q35; cpu=qemu64; console_args="earlyprintk=ttyS0,115200 console=ttyS0" ;;
-        *) error "不支持的架构: $arch" ;;
+        riscv64)     console_args="earlycon=sbi $console_args" ;;
+        i686|x86_64) console_args="earlyprintk=ttyS0,115200 $console_args" ;;
     esac
+    if [[ $arch == x86_64 ]]; then cpu=qemu64; fi
     cmd=("$QEMU_DIR/qemu-system-$(qemu_arch_name "$arch")"
         -nographic -m 1G -no-reboot -nic none
         -M "$machine" -cpu "$cpu"

@@ -10,6 +10,7 @@ on:
       - 'download.sh'
       - 'mirrors.sh'
       - 'release-checksums.sh'
+      - 'download-releases.py'
       - '.github/actions/rolling-release/**'
       - 'build-qemu-package.sh'
       - 'test/test-qemu-package.sh'

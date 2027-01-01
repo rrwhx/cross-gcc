@@ -99,29 +99,9 @@ done
 require_positive_integer "构建线程数" "$JOBS"
 
 [[ -n "$ARCH" ]] || error "--arch 参数为必需"
-if [[ -n "$TOOLCHAIN_DIR" || -n "$TARGET" ]]; then
-    [[ -z "$CROSS_COMPILE" ]] || error "--cross-compile 与 --toolchain-dir/--target 不能同时使用"
-    [[ -n "$TOOLCHAIN_DIR" && -n "$TARGET" ]] || error "--toolchain-dir 和 --target 必须同时使用"
-    [[ "${TARGET%%-*}" == "$ARCH" ]] || error "--target 与 --arch 不匹配: $TARGET / $ARCH"
-    [[ -d "$TOOLCHAIN_DIR/bin" ]] || error "工具链 bin 目录不存在: $TOOLCHAIN_DIR/bin"
-    TOOLCHAIN_DIR="$(cd "$TOOLCHAIN_DIR" && pwd -P)"
-    CROSS_COMPILE="$TOOLCHAIN_DIR/bin/$TARGET-"
-fi
-[[ -n "$CROSS_COMPILE" ]] || error "必须指定 --cross-compile 或 --toolchain-dir/--target"
-
-# ---------------------------------------------------------------------------
-# 工具链设置
-# ---------------------------------------------------------------------------
-# 如果 CROSS_COMPILE 包含路径，自动将其 bin 目录加入 PATH
-if [[ "$CROSS_COMPILE" == */* ]]; then
-    CROSS_COMPILE=$(realpath "$CROSS_COMPILE")
-    TOOLCHAIN_BIN="$(dirname "$CROSS_COMPILE")"
-    export PATH="$TOOLCHAIN_BIN:$PATH"
-    info "已将 $TOOLCHAIN_BIN 加入 PATH"
-fi
-
-if ! command -v "${CROSS_COMPILE}gcc" &>/dev/null; then
-    error "无法找到交叉编译器 ${CROSS_COMPILE}gcc，请检查 --cross-compile 参数"
+resolve_cross_compile CROSS_COMPILE "$ARCH" "$TOOLCHAIN_DIR" "$TARGET"
+if [[ $CROSS_COMPILE == */* ]]; then
+    export PATH="${CROSS_COMPILE%/*}:$PATH"
 fi
 
 # ---------------------------------------------------------------------------

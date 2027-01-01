@@ -42,12 +42,8 @@ done
 require_positive_integer JOBS "$JOBS"
 case $ARCH in riscv64|aarch64|i686|x86_64|loongarch64) ;; *) error "不支持的 --arch: $ARCH" ;; esac
 [[ $LINUX_VER =~ ^[0-9]+(\.[0-9]+)+$ ]] || error "两种内核共用源码，请指定固定的 Linux 发布版本"
-if [[ -n $toolchain ]]; then
-    [[ -z $CROSS_PREFIX ]] || error "--cross-compile 和 --toolchain-dir 互斥"
-    CROSS_PREFIX="$toolchain/bin/$ARCH-linux-gnu-"
-fi
-CROSS_PREFIX=${CROSS_PREFIX:-$ARCH-linux-gnu-}
-if [[ $CROSS_PREFIX == */* ]]; then CROSS_PREFIX=$(realpath "$CROSS_PREFIX"); fi
+if [[ -z $toolchain && -z $CROSS_PREFIX ]]; then CROSS_PREFIX="$ARCH-linux-gnu-"; fi
+resolve_cross_compile CROSS_PREFIX "$ARCH" "$toolchain" "${toolchain:+$ARCH-linux-gnu}"
 target=$("${CROSS_PREFIX}gcc" -dumpmachine)
 [[ $target == "$ARCH-linux-gnu" ]] || error "编译器目标 $target 与 $ARCH-linux-gnu 不符"
 downloads=${downloads:-$work/downloads}
@@ -91,7 +87,7 @@ for variant in standard minimal; do
     options=(--with-headers)
     if [[ "$variant" == minimal ]]; then
         suffix=-min
-        options=(--image-only --defconfig "$repo/configs/kernel/${ARCH}_qemu_virt_min_defconfig")
+        options=(--mini)
     fi
     bundle="linux$suffix-$ARCH"
     image="linux-$ARCH-image$suffix.tar.gz"

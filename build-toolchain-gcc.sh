@@ -195,19 +195,7 @@ case "$ARCH" in
     mips64) musl_extra_args+=(--libdir=/usr/lib64) ;;
 esac
 
-# 静态链接处理
-# binutils 的可执行文件由 libtool 链接: libtool 会把 -static 降级理解为"优先选用静态库",
-# 只有 -all-static 才真正生成全静态可执行文件; 而 configure 会把空的 LDFLAGS 写进
-# Makefile, 环境变量不生效, 必须用 make 命令行覆盖 (优先级最高且传递给子 make)。
-# 但 -all-static 不能出现在 configure 阶段 (gcc 不认识该选项, 子目录 configure 会报
-# "C compiler cannot create executables"), 所以先 make configure-host 跑完全部子目录
-# configure, 再带 LDFLAGS=-all-static 编译链接。
-# gcc 的 host 工具 (xgcc/cc1/cc1plus) 不经 libtool, configure 阶段 LDFLAGS=-static 即可;
-# GCC 顶层把 host 的 LDFLAGS 与 target 的 LDFLAGS_FOR_TARGET 分开传递, 所以目标侧的
-# libgcc_s.so/libstdc++.so 仍按共享方式构建。glibc/musl 与 Linux 头文件各自独立配置,
-# 完全不读取这里的变量, 因此目标 C 库不受影响 (切勿改成 export LDFLAGS)。
-binutils_static_args=()
-binutils_make_args=()
+# 只为 GCC 宿主工具设置 LDFLAGS，避免影响目标运行库。
 gdb_static_args=()
 gcc_static_args=()
 gcc_configure_env=()
@@ -219,8 +207,6 @@ if [[ "$STATIC_BUILD" == true ]]; then
     # 关闭 gold (C++/libtool, 静态链接易出问题); 保留 plugins: libtool 安装 .a 时会调用
     # `ranlib --plugin`, 关闭 plugins 会让新装的静态 ranlib 不认识该选项而导致安装失败。
     binutils_feature_args=(--disable-gold --enable-plugins)
-    binutils_static_args+=(--disable-shared)
-    binutils_make_args=("LDFLAGS=-all-static")
 
     gcc_static_args+=(--disable-plugin)
     gcc_configure_env=(env "LDFLAGS=-static")
@@ -339,41 +325,15 @@ download_dl_files "$DOWNLOAD_DIR"
 step "解压源代码"
 extract_dl_files "$DOWNLOAD_DIR" "$SRC_DIR"
 
-# 构建Binutils
-step "=== 构建 Binutils ==="
-mkdir -p "$BUILD_DIR_BINUTILS"
-cd "$BUILD_DIR_BINUTILS" || error "无法进入构建目录"
-
-build_step "configure" "${LOG_DIR_BINUTILS}" \
-    "$SRC_DIR_BINUTILS/configure" \
+build_binutils "$SRC_DIR_BINUTILS" "$BUILD_DIR_BINUTILS" "$LOG_DIR_BINUTILS" "$STATIC_BUILD" \
     --target="$TARGET" \
     --prefix="$INSTALL_DIR" \
     --disable-multilib \
     "${binutils_feature_args[@]}" \
     --disable-gprofng \
-    "${binutils_gdb_args[@]}" \
-    "${binutils_static_args[@]}"
+    "${binutils_gdb_args[@]}"
 
-# 静态构建时先跑完子目录 configure (不带 -all-static, 否则 gcc 无法识别该选项)
-if [[ "$STATIC_BUILD" == true ]]; then
-    build_step "configure-host" "${LOG_DIR_BINUTILS}" make -j${JOBS} configure-host
-fi
-
-build_step "build" "${LOG_DIR_BINUTILS}" \
-    make -j${JOBS} "${binutils_make_args[@]}"
-
-build_step "install" "${LOG_DIR_BINUTILS}" \
-    make install-strip "${binutils_make_args[@]}"
-
-# 准备 GCC 源码并下载依赖库
-step "==== 准备 GCC 源码 ==="
-cd "$SRC_DIR_GCC" || error "无法进入构建目录"
-# 下载 GMP/MPFR/MPC 等依赖（放入 gcc/ 目录）
-if [[ ! -f "prereq_done" ]]; then
-    build_step "gcc_download_prerequisites" "${LOG_DIR_GCC_INITIAL}" "${SCRIPT_DIR}/prepare-gcc.sh"
-    info "GCC 依赖下载完成 (日志: $LOG_DIR_GCC_INITIAL)"
-    touch prereq_done
-fi
+build_step gcc_download_prerequisites "$LOG_DIR_GCC_INITIAL" "$SCRIPT_DIR/prepare-gcc.sh" --src-dir "$SRC_DIR_GCC"
 
 # 初始GCC构建（仅支持C语言）
 step "=== 初始GCC构建 ==="

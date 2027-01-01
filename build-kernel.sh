@@ -28,10 +28,11 @@ SRC_DIR=""
 DEFCONFIG=""
 OUTPUT_DIR=""
 BUILD_MODE=full
+profile=standard
 CLEAN_BUILD=false
 
 set_build_mode() {
-    [[ "$BUILD_MODE" == full || "$BUILD_MODE" == "$1" ]] || error "--image-only 与 --with-headers 不能同时使用"
+    [[ "$BUILD_MODE" == full || "$BUILD_MODE" == "$1" ]] || error "--image-only、--with-headers 和 --config-only 只能选择一项"
     BUILD_MODE="$1"
 }
 
@@ -52,6 +53,9 @@ usage() {
   --log-dir         日志目录 (默认: <work-dir>/logs-kernel-ARCH)
   --linux-ver       Linux 内核版本 (默认: ${LINUX_VER}, 支持 git[:REF])
   --src-dir         已有 Linux 源码树根目录 (含顶层 Makefile，跳过下载/解压)
+  --mini            按当前 Linux 源码生成最小配置，只构建镜像和调试文件
+                    默认构建、日志和输出目录中的 kernel-ARCH 改为 kernel-min-ARCH
+                    与 --defconfig、--with-headers 互斥
   --defconfig       使用指定的内核 config 文件 (复制为 .config 后 make olddefconfig)
                     默认使用 defconfig + kvm_guest.config
                     i686 使用 i386_defconfig，x86_64 使用 x86_64_defconfig
@@ -62,6 +66,7 @@ usage() {
                     透明大页默认 madvise，关闭 Xen 和 DWARF 调试信息
                     i686 和 x86_64 无论哪种配置都会强制启用 CONFIG_PVH
   --output          输出目录 (默认: <work-dir>/kernel-<arch>)
+  --config-only     只导出 config 和精简的 defconfig 到输出目录，不编译内核
   --image-only      只构建启动镜像及 vmlinux、config、System.map，跳过模块构建和安装
   --with-headers    构建启动镜像和未压缩的 .ko 模块，另在输出目录的 build/ 下生成外部模块开发环境
                     需启用 CONFIG_MODULES，与 --image-only 互斥
@@ -74,7 +79,7 @@ usage() {
   $(basename "$0") --arch riscv64 --toolchain-dir ./cross-riscv64-linux-gnu --target riscv64-linux-gnu
   $(basename "$0") --arch riscv64 --cross-compile riscv64-linux-gnu- --src-dir ./downloads/linux-7.1.1
   $(basename "$0") --arch riscv64 --linux-ver git:v6.12 --cross-compile riscv64-linux-gnu-
-  $(basename "$0") --arch riscv64 --cross-compile riscv64-linux-gnu- --image-only --defconfig configs/kernel/riscv64_qemu_virt_min_defconfig
+  $(basename "$0") --arch riscv64 --cross-compile riscv64-linux-gnu- --mini
 EOF
     exit 0
 }
@@ -93,6 +98,8 @@ while [[ $# -gt 0 ]]; do
         --src-dir)        require_option_value "$@"; SRC_DIR="$2"; shift 2;;
         --defconfig)      require_option_value "$@"; DEFCONFIG="$2"; shift 2;;
         --output)         require_option_value "$@"; OUTPUT_DIR="$2"; shift 2;;
+        --mini)           profile=mini; shift;;
+        --config-only)    set_build_mode config; shift;;
         --image-only)     set_build_mode image; shift;;
         --with-headers)   set_build_mode headers; shift;;
         --mirror)         require_option_value "$@"; MIRROR="$2"; shift 2;;
@@ -106,15 +113,18 @@ done
 require_positive_integer "构建线程数" "$JOBS"
 
 [[ -n "$ARCH" ]] || error "--arch 参数为必需"
-if [[ -n "$TOOLCHAIN_DIR" || -n "$TARGET" ]]; then
-    [[ -z "$CROSS_COMPILE" ]] || error "--cross-compile 与 --toolchain-dir/--target 不能同时使用"
-    [[ -n "$TOOLCHAIN_DIR" && -n "$TARGET" ]] || error "--toolchain-dir 和 --target 必须同时使用"
-    [[ "${TARGET%%-*}" == "$ARCH" ]] || error "--target 与 --arch 不匹配: $TARGET / $ARCH"
-    [[ -d "$TOOLCHAIN_DIR/bin" ]] || error "工具链 bin 目录不存在: $TOOLCHAIN_DIR/bin"
-    TOOLCHAIN_DIR="$(cd "$TOOLCHAIN_DIR" && pwd -P)"
-    CROSS_COMPILE="$TOOLCHAIN_DIR/bin/$TARGET-"
+kernel_name="kernel-$ARCH"
+if [[ $profile == mini ]]; then
+    [[ -z $DEFCONFIG ]] || error "--mini 与 --defconfig 不能同时使用"
+    [[ $BUILD_MODE != headers ]] || error "--mini 与 --with-headers 不能同时使用"
+    case $ARCH in
+        riscv64|aarch64|i686|x86_64|loongarch64) ;;
+        *) error "不支持的最小内核架构: $ARCH" ;;
+    esac
+    if [[ $BUILD_MODE == full ]]; then BUILD_MODE=image; fi
+    kernel_name="kernel-min-$ARCH"
 fi
-[[ -n "$CROSS_COMPILE" ]] || error "必须指定 --cross-compile 或 --toolchain-dir/--target"
+resolve_cross_compile CROSS_COMPILE "$ARCH" "$TOOLCHAIN_DIR" "$TARGET"
 
 if [[ -n "$DEFCONFIG" ]]; then
     [[ -f "$DEFCONFIG" ]] || error "指定的内核 config 文件不存在: $DEFCONFIG"
@@ -126,15 +136,8 @@ fi
 # ---------------------------------------------------------------------------
 KERNEL_ARCH=$(kernel_arch_name "$ARCH")
 defconfig_target=$(kernel_defconfig_target "$ARCH")
-if [[ "$CROSS_COMPILE" == */* ]]; then
-    CROSS_COMPILE=$(realpath "$CROSS_COMPILE")
-    TOOLCHAIN_BIN="$(dirname "$CROSS_COMPILE")"
-    export PATH="$TOOLCHAIN_BIN:$PATH"
-    info "已将 $TOOLCHAIN_BIN 加入 PATH"
-fi
-
-if ! command -v "${CROSS_COMPILE}gcc" &>/dev/null; then
-    error "无法找到交叉编译器 ${CROSS_COMPILE}gcc，请检查 --cross-compile 参数"
+if [[ $CROSS_COMPILE == */* ]]; then
+    export PATH="${CROSS_COMPILE%/*}:$PATH"
 fi
 
 # ---------------------------------------------------------------------------
@@ -142,16 +145,16 @@ fi
 # ---------------------------------------------------------------------------
 canonicalize_dirs WORK_DIR
 DOWNLOAD_DIR="${DOWNLOAD_DIR:-${WORK_DIR}/downloads}"
-BUILD_DIR="${BUILD_DIR:-${WORK_DIR}/build-kernel-${ARCH}}"
-LOG_DIR="${LOG_DIR:-${WORK_DIR}/logs-kernel-${ARCH}}"
-OUTPUT_DIR="${OUTPUT_DIR:-${WORK_DIR}/kernel-${ARCH}}"
+BUILD_DIR="${BUILD_DIR:-${WORK_DIR}/build-$kernel_name}"
+LOG_DIR="${LOG_DIR:-${WORK_DIR}/logs-$kernel_name}"
+OUTPUT_DIR="${OUTPUT_DIR:-${WORK_DIR}/$kernel_name}"
 
 canonicalize_dirs DOWNLOAD_DIR BUILD_DIR LOG_DIR OUTPUT_DIR
 
 info "ARCH=$ARCH (KERNEL_ARCH=$KERNEL_ARCH)"
 info "CROSS_COMPILE=$CROSS_COMPILE"
 info "Linux 版本: $LINUX_VER"
-info "内核配置: ${DEFCONFIG:-$defconfig_target + kvm_guest.config}"
+info "内核配置: ${DEFCONFIG:-$defconfig_target ($profile)}"
 info "构建目录: $BUILD_DIR"
 info "日志目录: $LOG_DIR"
 info "输出目录: $OUTPUT_DIR"
@@ -200,7 +203,7 @@ assert_safe_to_delete "$BUILD_DIR"
 rm -rf "$BUILD_DIR" && mkdir -p "$BUILD_DIR"
 
 info "工作目录: $SRC_DIR"
-make_cmd=(make -C "$SRC_DIR" O="$BUILD_DIR" ARCH="$KERNEL_ARCH" CROSS_COMPILE="$CROSS_COMPILE")
+make_cmd=("${MAKE:-make}" -C "$SRC_DIR" O="$BUILD_DIR" ARCH="$KERNEL_ARCH" CROSS_COMPILE="$CROSS_COMPILE")
 
 if [[ -n "$DEFCONFIG" ]]; then
     # 自定义 config: 复制为 .config 后用 olddefconfig 补齐缺省项 (不改动内核源码树)
@@ -211,112 +214,13 @@ else
     info "生成 $defconfig_target (ARCH=$KERNEL_ARCH CROSS_COMPILE=$CROSS_COMPILE)"
     build_step "kernel_defconfig" "$LOG_DIR" "${make_cmd[@]}" "$defconfig_target"
 
-    info "合并 kvm_guest.config 片段"
-    build_step "kernel_kvm_guest_config" "$LOG_DIR" "${make_cmd[@]}" kvm_guest.config
-
-    case "$ARCH" in
-        i686|x86_64|aarch64|riscv64|loongarch64)
-            standard_builtin=(
-                BLK_DEV_SR ISO9660_FS JOLIET ZISOFS
-                USB_SUPPORT USB USB_STORAGE USB_UAS EXFAT_FS
-                ETHERNET NET_VENDOR_INTEL E1000 E1000E
-                VETH BRIDGE VLAN_8021Q INET_DIAG INET_TCP_DIAG
-                PVPANIC PVPANIC_PCI
-                PCIEPORTBUS HOTPLUG_PCI HOTPLUG_PCI_PCIE
-
-                # 命名空间、资源控制与文件访问监控
-                CONFIGFS_FS SECURITYFS USER_NS MEMCG PSI CFS_BANDWIDTH
-                BPF_SYSCALL BPF_JIT CGROUP_BPF
-                FANOTIFY FANOTIFY_ACCESS_PERMISSIONS
-
-                # 连接跟踪、NAT 与虚拟网络
-                NETFILTER_ADVANCED NF_CONNTRACK NF_NAT
-                NF_TABLES NF_TABLES_INET NFT_CT NFT_NAT NFT_MASQ
-                NFT_REDIR NFT_REJECT NFT_LOG NFT_LIMIT
-                NETFILTER_XTABLES NFT_COMPAT
-                NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_MATCH_CONNTRACK
-                NETFILTER_XT_MATCH_COMMENT NETFILTER_XT_MATCH_MULTIPORT
-                NETFILTER_XT_TARGET_MASQUERADE
-                BRIDGE_NETFILTER NET_SCH_FQ_CODEL VXLAN
-
-                # 设备映射器、磁盘配额与文件系统
-                MD BLK_DEV_DM DM_MULTIPATH
-                DM_CRYPT CRYPTO_AES CRYPTO_XTS CRYPTO_SHA256
-                DM_SNAPSHOT DM_THIN_PROVISIONING DM_VERITY DM_CACHE DM_RAID
-                QUOTA TMPFS_QUOTA
-                BTRFS_FS BTRFS_FS_POSIX_ACL XFS_FS XFS_POSIX_ACL
-                F2FS_FS F2FS_FS_XATTR F2FS_FS_POSIX_ACL
-                NFS_FS NFS_V3 NFS_V4 CIFS
-
-                # KVM 宿主机和常用的 VirtIO 后端
-                VIRTUALIZATION KVM VHOST_MENU VHOST_NET VHOST_VSOCK MACVLAN MACVTAP
-
-                # 内存管理及标准包的调试信息策略
-                TRANSPARENT_HUGEPAGE TRANSPARENT_HUGEPAGE_MADVISE
-                KSM DEBUG_INFO_NONE
-
-                # 进程及块设备 I/O 统计和限速
-                TASKSTATS TASK_XACCT TASK_IO_ACCOUNTING TASK_DELAY_ACCT BLK_DEV_THROTTLING
-
-                # 策略路由、网桥、连接跟踪和 UDP 诊断
-                IP_ADVANCED_ROUTER IP_MULTIPLE_TABLES IPV6_MULTIPLE_TABLES
-                BRIDGE_VLAN_FILTERING NF_CT_NETLINK NF_CONNTRACK_EVENTS NF_CONNTRACK_MARK
-                NFT_FIB_IPV4 NFT_FIB_IPV6 NFT_FIB_INET INET_UDP_DIAG
-
-                # PCI 直通和设备分配
-                PCI_IOV PCIEAER IOMMU_SUPPORT IOMMUFD VFIO VFIO_PCI VFIO_DEVICE_CDEV
-            )
-            if [[ "$ARCH" == i686 ]]; then
-                standard_builtin+=(M686)
-            else
-                standard_builtin+=(NUMA NUMA_BALANCING)
-            fi
-            # x86 和 arm64 另有传统的 VFIO Type1 后端。
-            standard_disabled=(
-                XEN KVM_XEN VFIO_NOIOMMU
-                TRANSPARENT_HUGEPAGE_ALWAYS TRANSPARENT_HUGEPAGE_NEVER
-                DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT DEBUG_INFO_DWARF4 DEBUG_INFO_DWARF5
-            )
-            case "$ARCH" in
-                i686|x86_64)
-                    standard_builtin+=(
-                        KVM_INTEL KVM_AMD INTEL_IOMMU INTEL_IOMMU_DEFAULT_ON
-                        VIRTIO_IOMMU VFIO_GROUP VFIO_CONTAINER
-                    )
-                    if [[ "$ARCH" == x86_64 ]]; then
-                        standard_builtin+=(AMD_IOMMU IRQ_REMAP)
-                    fi
-                    ;;
-                aarch64)
-                    standard_builtin+=(ARM_SMMU ARM_SMMU_V3 VIRTIO_IOMMU VFIO_GROUP VFIO_CONTAINER)
-                    ;;
-                riscv64|loongarch64)
-                    standard_disabled+=(VFIO_GROUP VFIO_CONTAINER)
-                    if [[ "$ARCH" == riscv64 ]]; then
-                        standard_builtin+=(RISCV_IOMMU)
-                    fi
-                    ;;
-            esac
-
-            # 先清除 defconfig 里的互斥选项，再统一运行 olddefconfig。
-            disable_args=()
-            for option in "${standard_disabled[@]}"; do
-                disable_args+=(-d "$option")
-            done
-            "$SRC_DIR/scripts/config" --file "$BUILD_DIR/.config" "${disable_args[@]}"
-            configure_kernel_builtins "$SRC_DIR" "$BUILD_DIR" "$KERNEL_ARCH" "$CROSS_COMPILE" "$LOG_DIR" \
-                "${standard_builtin[@]}"
-            for option in "${standard_disabled[@]}"; do
-                if grep -Eq "^CONFIG_$option=[ym]$" "$BUILD_DIR/.config"; then
-                    error "标准内核不应启用 CONFIG_$option"
-                fi
-            done
-            ;;
-    esac
+    # 两套规则都只修改本次构建目录的 .config。
+    config_cmd=("$SRC_DIR/scripts/config" --file "$BUILD_DIR/.config")
+    source "$SCRIPT_DIR/configs/kernel/$profile.sh"
 fi
 
 # x86: 强制启用 CONFIG_PVH (依赖 HYPERVISOR_GUEST), 使 QEMU -kernel 可直接加载 vmlinux
-# 对任何配置来源 (defconfig / --defconfig) 都生效
+# 对标准、最小和自定义配置都生效
 if [[ "$KERNEL_ARCH" == "x86" ]]; then
     info "x86: 启用 CONFIG_HYPERVISOR_GUEST + CONFIG_PVH"
     "$SRC_DIR/scripts/config" --file "$BUILD_DIR/.config" \
@@ -329,6 +233,15 @@ if [[ "$KERNEL_ARCH" == "x86" ]]; then
     grep -q '^CONFIG_PVH=y' "$BUILD_DIR/.config" \
         || error "CONFIG_PVH 启用失败, 请检查 .config 依赖 (HYPERVISOR_GUEST)"
     ok "CONFIG_PVH=y 已启用"
+fi
+
+if [[ $BUILD_MODE == config ]]; then
+    build_step kernel_savedefconfig "$LOG_DIR" "${make_cmd[@]}" savedefconfig
+    cp "$BUILD_DIR/.config" "$OUTPUT_DIR/config"
+    cp "$BUILD_DIR/defconfig" "$OUTPUT_DIR/defconfig"
+    ok "已导出内核配置: $OUTPUT_DIR/{config,defconfig}"
+    clean_build_dir "$BUILD_DIR" "$LOG_DIR" "$CLEAN_BUILD"
+    exit 0
 fi
 
 # ---------------------------------------------------------------------------

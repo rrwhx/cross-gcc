@@ -55,7 +55,8 @@ if [[ "$arch" != "$host_arch" ]]; then
         cmd=("$runtime"/ld-linux*.so.* --inhibit-cache --library-path "$runtime"
              --argv0 "$entry" "$runtime/python3")
     fi
-    cmd=("${qemu_dir:+$qemu_dir/}qemu-$arch" "${cmd[@]}")
+    qemu=$(find_qemu_user "$arch" "$qemu_dir") || error "未找到 qemu-$arch"
+    cmd=("$qemu" "${cmd[@]}")
 fi
 # -I 忽略外部 PYTHONPATH 和用户目录，验证归档自带的解释器与标准库。
 timeout 180 "${cmd[@]}" -IB "$root/check.py"

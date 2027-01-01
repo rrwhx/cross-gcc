@@ -31,8 +31,8 @@
 | [`build-kernel-packages.sh`](build-kernel-packages.sh) | 一次构建标准和最小内核的四个发布包 |
 | [`build-qemu-package.sh`](build-qemu-package.sh) | 按 CI 配置构建、验证并打包静态 QEMU |
 | `build-busybox.sh` | 交叉编译 BusyBox 并生成 initramfs |
-| `build-kernel.sh` | 交叉编译 Linux 内核和模块，可导出外部模块开发环境 |
-| `build-mini-kernel.sh` | 生成最小内核配置并构建，支持仅生成配置 |
+| `build-kernel.sh` | 构建标准内核或通过 `--mini` 构建最小镜像，可导出标准内核的模块开发环境 |
+| [`configs/kernel/`](configs/kernel/) | 标准和最小内核的配置规则，随构建应用于当前 Linux 源码 |
 | `build-toolchain-gcc-batch.sh` | 批量构建多架构 × 多 libc 组合 |
 | `lib.sh` | 公共函数库（加载下载函数、Git 源码管理、日志、构建辅助） |
 | `mirrors.sh`、`download.sh` | 组件镜像列表、区域探测、下载和重试 |
@@ -158,10 +158,12 @@ source ./versions.env
 ./build-kernel.sh --arch riscv64 --linux-ver git \
     --cross-compile ./cross-riscv64-linux-gnu/bin/riscv64-linux-gnu-
 
-# Linux 内核使用自定义最小配置 (configs/kernel/ 内置各架构 qemu-virt 最小 config，默认不使用)
-./build-kernel.sh --arch riscv64 \
-    --cross-compile ./cross-riscv64-linux-gnu/bin/riscv64-linux-gnu- \
-    --defconfig configs/kernel/riscv64_qemu_virt_min_defconfig
+# 按当前 Linux 源码生成最小配置并构建，输出到 kernel-min-riscv64/
+./build-kernel.sh --arch riscv64 --mini --cross-compile riscv64-linux-gnu-
+
+# 只生成配置，输出 config 和 defconfig。去掉 --mini 即生成标准配置
+./build-kernel.sh --arch riscv64 --mini --config-only \
+    --cross-compile riscv64-linux-gnu- --output ./config-riscv64
 
 # 只构建启动需要的镜像和调试文件
 ./build-kernel.sh --arch riscv64 --image-only --output ./kernel-riscv64 \
@@ -238,8 +240,9 @@ QEMU 使用 `--src-dir`、`--build-dir`、`--install-dir`；flex/bison 安装脚
 | 入口 | `--src-dir DIR` 的含义 | 获取源码的行为 |
 |------|----------------------|----------------|
 | `build-toolchain-gcc.sh`、`build-toolchain-elf.sh`、`build-native-gcc.sh` | 多组件源码的父目录，组件位于 `DIR/gcc-<版本>`、`DIR/binutils-<版本>` 等子目录 | 自动创建父目录，并按各组件版本获取源码；默认与下载目录相同 |
+| `prepare-gcc.sh` | GCC 源码树根目录，默认当前目录 | 依赖准备成功后写入 `prereq_done`，后续复用 |
 | `build-toolchain-llvm.sh`、`build-native-llvm.sh` | 已有 `llvm-project` 源码树根目录，含 `llvm/` 子目录 | 指定后直接使用该目录，跳过下载和解压 |
-| `build-kernel.sh`、`build-mini-kernel.sh` | 已有 Linux 源码树根目录，含顶层 `Makefile` | 直接使用源码；最小内核入口必须提供此目录 |
+| `build-kernel.sh` | 已有 Linux 源码树根目录，含顶层 `Makefile` | 直接使用源码，跳过下载和解压 |
 | `build-qemu.sh` | QEMU 源码树根目录，含 `configure` | 缺失时克隆，已有 Git 源码同步 `--ref`，已有非 Git 源码直接使用 |
 
 例如 GCC 使用 `--src-dir ./sources`，LLVM 使用 `--src-dir ./sources/llvm-project`。
@@ -248,10 +251,12 @@ QEMU 使用 `--src-dir`、`--build-dir`、`--install-dir`；flex/bison 安装脚
 两个 x86 目标均使用 `ARCH=x86`。默认配置由目标决定，`i686` 从 `i386_defconfig` 开始，
 `x86_64` 从 `x86_64_defconfig` 开始。自定义 `--defconfig` 的位宽也须与目标一致。
 
-内核、BusyBox 和最小内核入口均可使用 `--toolchain-dir DIR --target TRIPLE`，也可使用 `--cross-compile PREFIX`。
+内核和 BusyBox 构建脚本均可使用 `--toolchain-dir DIR --target TRIPLE`，也可使用 `--cross-compile PREFIX`。
 `--toolchain-dir` 指含 `bin/<target>-gcc` 的单套工具链根目录，`--target` 与 `--arch` 必须匹配。
-最小内核入口需要 `--src-dir` 和 `--arch`，工作目录默认当前目录，并发沿用公共 `JOBS` 设置。
-其路径可由 `SRC_DIR`、`TOOLCHAIN_DIR`、`CROSS_COMPILE`、`WORK_DIR`、`BUILD_DIR` 环境变量提供，目标三元组可由 `TARGET` 提供。
+标准版和最小版每次都从当前 Linux 源码的架构默认配置开始，分别应用 [标准配置](configs/kernel/standard.sh) 或 [最小配置](configs/kernel/mini.sh)，在各自的构建目录中运行 `olddefconfig` 并校验内建项。显式传 `--defconfig FILE` 时使用自定义配置。
+`--mini` 仅构建镜像及调试文件，与 `--defconfig`、`--with-headers` 互斥。默认目录为 `build-kernel-min-<arch>`、`logs-kernel-min-<arch>` 和 `kernel-min-<arch>`，可与标准版并存。
+`--config-only` 跳过编译，在输出目录保存完整的 `config` 和精简的 `defconfig`。这两份文件可用于对比 Linux 版本升级前后的配置差异。
+QEMU User 优先从指定目录查找，再查找 `PATH`，两处均支持 `qemu-<架构>` 和 `qemu-<架构>-static`。
 QEMU 系统测试使用 `--arch riscv64,aarch64` 选择架构。
 脚本中的安装根目录统一使用 `INSTALL_DIR`，组件版本使用 `*_VER`，输出路径区分
 `OUTPUT_FILE` 与 `OUTPUT_DIR`；上游构建工具的 `--prefix`、`PREFIX` 和 `DESTDIR` 按各自接口传递。
@@ -417,7 +422,7 @@ Linux 工具链提供 C、C++、汇编和 Fortran 编译器。裸机工具链使
 | `build-toolchain-llvm-batch.sh` | 沿用子脚本的兼容性，未跑完整架构/版本矩阵 |
 | `build-toolchain-elf.sh` | Binutils 2.47 + GCC 16.2.0 + newlib 4.6.0.20260123 完整构建安装通过；C/C++ 使用 `--specs=nosys.specs` 链接成 RISC-V ELF，未执行裸机程序 |
 | `build-native-gcc.sh` | Apple Silicon 实测失败：GNU ar 生成的 Mach-O 静态库触发对齐错误；单独配置原版 GCC 16.2.0 也报不支持 `aarch64-apple-darwin`，需要 Darwin 源码补丁及工具链流程适配 |
-| `build-kernel.sh`、`build-mini-kernel.sh` | 暂不适配：完整内核还需处理主机 ELF 头文件等依赖 |
+| `build-kernel.sh` | 暂不适配：完整内核还需处理主机 ELF 头文件等依赖 |
 
 ```bash
 # 交叉构建 BusyBox + initramfs
@@ -543,6 +548,7 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 `VERSIONS.txt` 记录各任务实际使用的工具链来源和版本。V8 继续使用 Chromium 的 Clang 和 sysroot，单独记录静态运行库所用的 GCC。
 
 四条工作流共用 [rolling-release](.github/actions/rolling-release/action.yml)，按标签串行更新 Release，保留固定下载地址。
+发布前，CI 先用下载脚本的附件表检查目录中的文件名，有缺失或多余文件时停止。
 CI 跳过 SHA256 一致的附件，逐个上传有变化的包，再上传 `VERSIONS.txt` 和 `SHA256SUMS.txt`。上传结果不明确时先复查远端摘要，每个文件最多上传三次。
 全部附件复核通过后，CI 将对应的 `latest-*` 标签移到构建提交，再清理本工作流已停发的包。手动上传的附件会保留，同名且内容不同会中止发布。
 
@@ -553,6 +559,9 @@ CI 跳过 SHA256 一致的附件，逐个上传有变化的包，再上传 `VERS
 ```bash
 # 为自己准备的发布包生成或更新 SHA256SUMS.txt
 ./release-checksums.sh generate release/
+
+# 离线检查目录是否包含指定标签的整套附件，包括两份清单
+./download-releases.py -r latest-qemu --check-dir release/
 
 # 下载完整的一组附件后，直接用原始清单核对文件名和内容
 ./release-checksums.sh verify downloads/releases/latest-qemu/

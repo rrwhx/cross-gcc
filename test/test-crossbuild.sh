@@ -57,7 +57,8 @@ EOF
 runner=()
 arch=$(qemu_arch_name "${target%%-*}")
 if [[ -n $arch && $arch != "$(qemu_arch_name "$(uname -m)")" ]]; then
-    runner=("${qemu_dir:+$qemu_dir/}qemu-$arch")
+    qemu=$(find_qemu_user "$arch" "$qemu_dir") || error "未找到 qemu-$arch"
+    runner=("$qemu")
 fi
 "${runner[@]}" "$work/check"
 ok "zlib 版本覆盖和 jemalloc 静态链接测试通过"

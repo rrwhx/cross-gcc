@@ -10,7 +10,6 @@ on:
       - 'build-kernel-packages.sh'
       - 'prepare-toolchain.sh'
       - 'download-releases.py'
-      - 'build-mini-kernel.sh'
       - 'configs/kernel/**'
       - 'lib.sh'
       - 'download.sh'

@@ -1,20 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -gt 0 ]]; then
-    case "$1" in
-        -h|--help) echo "用法: $(basename "$0")（在 GCC 源码根目录获取构建依赖）"; exit 0;;
-        *) echo "错误: 未知参数: $1" >&2; exit 1;;
-    esac
-fi
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "$SCRIPT_DIR/lib.sh"
 
-# 检查 download_prerequisites 文件是否存在
-if [ ! -f "./contrib/download_prerequisites" ]; then
-    echo "错误: ./contrib/download_prerequisites 文件不存在！"
-    exit 1
+case ${1:-} in
+    -h|--help)
+        echo "用法: $(basename "$0") [--src-dir DIR]（默认当前目录，准备完成后复用 prereq_done 标记）"
+        exit 0 ;;
+    --src-dir)
+        require_option_value "$@"
+        cd -- "$2" || error "无法进入 GCC 源码目录: $2"
+        shift 2 ;;
+esac
+(( $# == 0 )) || error "未知参数: $1"
+
+[[ -f contrib/download_prerequisites ]] || error "未找到 GCC 的 contrib/download_prerequisites"
+if [[ -f prereq_done ]]; then
+    info "GCC 依赖已准备就绪"
+    exit 0
 fi
 
 extract_pkg() {
@@ -37,5 +41,6 @@ done
 # 运行原始脚本（跳过下载）
 echo "运行 ./contrib/download_prerequisites (跳过下载)..."
 ./contrib/download_prerequisites
+touch prereq_done
 
 echo "所有依赖已准备就绪且通过完整性检查！"

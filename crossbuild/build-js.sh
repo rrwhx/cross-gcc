@@ -91,7 +91,8 @@ if [[ $arch != "$(uname -m)" ]]; then
         tar -xJf "$work/downloads/latest-qemu/$host.tar.xz" -C "$work" "$host/bin/qemu-$arch"
         qemu_dir="$work/$host/bin"
     fi
-    runner=("$(realpath "$qemu_dir")/qemu-$arch")
+    qemu=$(find_qemu_user "$arch" "$qemu_dir") || error "未找到 qemu-$arch"
+    runner=("$qemu")
 fi
 
 # 切换到空目录运行，确保没有依赖源码树或调用者目录中的快照、ICU 数据。

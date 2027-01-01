@@ -11,6 +11,7 @@ fi
 SCRIPT_DIR="$(dirname "$SCRIPT_PATH")"
 
 source "$SCRIPT_DIR/lib.sh"
+source "$SCRIPT_DIR/llvm-common.sh"
 
 setup_error_trap
 
@@ -145,28 +146,7 @@ fresh_clean_dirs "$FRESH_BUILD" "$BUILD_DIR" "$LOG_DIR" "$INSTALL_DIR"
 # 获取源码
 # ==============================================================================
 
-if [[ -n "$SRC_DIR" ]]; then
-    SRC_DIR=$(realpath "$SRC_DIR")
-    if [[ ! -d "$SRC_DIR" ]]; then
-        error "源码目录不存在: $SRC_DIR"
-    fi
-else
-    if [[ "$LLVM_VER" == git* ]]; then
-        SRC_DIR="$DOWNLOAD_DIR/llvm-project"
-        parse_git_ver "$LLVM_VER"
-        git_clone "https://${MIRROR:-$DEFAULT_MIRROR}/git/llvm-project.git" "$SRC_DIR" 1 "$_GIT_REF"
-    else
-        LLVM_TAR="llvm-project-${LLVM_VER}.src.tar.xz"
-        download_mirrored llvm "$LLVM_TAR" "$DOWNLOAD_DIR/$LLVM_TAR"
-
-        SRC_DIR="$DOWNLOAD_DIR/llvm-project-${LLVM_VER}.src"
-        if [[ ! -d "$SRC_DIR" ]]; then
-            step "=== 解压 LLVM 源码 ==="
-            info "解压: $LLVM_TAR"
-            extract_source_archive "$DOWNLOAD_DIR/$LLVM_TAR" "$SRC_DIR"
-        fi
-    fi
-fi
+prepare_llvm_source SRC_DIR "$LLVM_VER" "$DOWNLOAD_DIR"
 
 info "目标架构: ${ARCH}"
 info "LLVM 版本: ${LLVM_VER}"
@@ -207,56 +187,10 @@ if [[ -n "$TOOLCHAIN_DIR" && -n "$TARGET_SYSROOT" ]]; then
     fi
 fi
 
-# zlib 默认强制开启；静态构建需要 host 提供 libz.a，否则退化为关闭
-LLVM_ZLIB_OPT=FORCE_ON
-
-# 静态链接处理
-# CMAKE_EXE_LINKER_FLAGS=-static 只作用于本 CMake 工程，即 host 侧的 clang/lld/flang 等
-# 可执行文件。compiler-rt / flang-rt 由 llvm_ExternalProject_Add 起独立子构建，不继承这里的
-# CMAKE_EXE_LINKER_FLAGS；仍显式在子构建参数里清空，确保目标侧运行时始终按原样构建。
-if [[ "$STATIC_BUILD" == true ]]; then
+llvm_host_options CMAKE_EXTRA_ARGS "$STATIC_BUILD" "$LINK_JOBS"
+# 宿主静态链接标志不能传给 compiler-rt 和 flang-rt 子构建。
+if [[ $STATIC_BUILD == true ]]; then
     runtimes_sub_args+=("-DCMAKE_EXE_LINKER_FLAGS=")
-
-    CMAKE_EXTRA_ARGS+=(
-        "-DCMAKE_EXE_LINKER_FLAGS=-static"
-        # PIC=OFF 才能跳过 libclang-cpp.so / libLLVM.so 等共享库
-        # (否则会把非 PIC 的 libz.a 链进共享库而失败)
-        -DLLVM_ENABLE_PIC=OFF
-        # 静态可执行文件没有 dynamic section，安装阶段的 RPATH 改写会失败
-        -DCMAKE_SKIP_RPATH=ON
-        -DLLVM_STATIC_LINK_CXX_STDLIB=ON
-        -DLLVM_BUILD_LLVM_DYLIB=OFF
-        -DLLVM_LINK_LLVM_DYLIB=OFF
-        -DLLVM_BUILD_LLVM_C_DYLIB=OFF
-        -DCLANG_LINK_CLANG_DYLIB=OFF
-        -DLLVM_ENABLE_PLUGINS=OFF
-        -DCLANG_PLUGIN_SUPPORT=OFF
-        -DLLVM_ENABLE_LIBEDIT=OFF
-        -DLLVM_ENABLE_LIBXML2=OFF
-        -DLLVM_ENABLE_ZSTD=OFF
-    )
-
-    host_libc_a="$(gcc -print-file-name=libc.a 2>/dev/null || true)"
-    if [[ ! -f "$host_libc_a" ]]; then
-        warn "未找到 libc.a，静态链接可能失败。请安装 glibc-static (RPM) 或 libc6-dev (DEB)。"
-    fi
-    host_libstdcxx_a="$(gcc -print-file-name=libstdc++.a 2>/dev/null || true)"
-    if [[ ! -f "$host_libstdcxx_a" ]]; then
-        warn "未找到 libstdc++.a，静态链接可能失败。请安装 libstdc++-static (RPM) 或 libstdc++-dev (DEB)。"
-    fi
-    host_libz_a="$(gcc -print-file-name=libz.a 2>/dev/null || true)"
-    if [[ -f "$host_libz_a" ]]; then
-        # FindZLIB 默认优先找到 libz.so，-static 下显式链接 .so 会报
-        # "attempted static link of dynamic object"，因此直接指定静态库。
-        host_libz_a="$(realpath "$host_libz_a")"
-        CMAKE_EXTRA_ARGS+=(
-            "-DZLIB_LIBRARY_RELEASE=${host_libz_a}"
-            "-DZLIB_LIBRARY=${host_libz_a}"
-        )
-    else
-        LLVM_ZLIB_OPT=OFF
-        warn "未找到 libz.a，静态构建已关闭 zlib 支持 (装 zlib-static / zlib1g-dev 可启用)。"
-    fi
 fi
 
 if [[ ${#runtimes_sub_args[@]} -gt 0 ]]; then
@@ -265,10 +199,6 @@ if [[ ${#runtimes_sub_args[@]} -gt 0 ]]; then
         "-DBUILTINS_CMAKE_ARGS=${runtimes_sub_joined}"
         "-DRUNTIMES_CMAKE_ARGS=${runtimes_sub_joined}"
     )
-fi
-
-if [[ -n "$LINK_JOBS" ]]; then
-    CMAKE_EXTRA_ARGS+=("-DLLVM_PARALLEL_LINK_JOBS=${LINK_JOBS}")
 fi
 
 cd "${BUILD_DIR}"
@@ -286,8 +216,7 @@ build_step "configure" "${LOG_DIR}" \
     -DLLVM_ENABLE_RUNTIMES="flang-rt;compiler-rt" \
     -DCOMPILER_RT_BUILD_SANITIZERS=OFF \
     "${CMAKE_EXTRA_ARGS[@]}" \
-    -DLLVM_DEFAULT_TARGET_TRIPLE="${ARCH}-unknown-linux-gnu" \
-    -DLLVM_ENABLE_ZLIB=${LLVM_ZLIB_OPT}
+    -DLLVM_DEFAULT_TARGET_TRIPLE="${ARCH}-unknown-linux-gnu"
     # NOTE: 构建 x86 目标时禁用 i386 运行时的备选方案：
     # 移除 -DLLVM_DEFAULT_TARGET_TRIPLE，改用 -DCOMPILER_RT_DEFAULT_TARGET_ONLY=ON
 

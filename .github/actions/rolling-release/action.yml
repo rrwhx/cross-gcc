@@ -19,7 +19,11 @@ runs:
   steps:
     - name: Check release files and generate checksums
       shell: bash
-      run: bash ./release-checksums.sh generate
+      env:
+        TAG: ${{ inputs.tag_name }}
+      run: |
+        bash ./release-checksums.sh generate
+        ./download-releases.py -r "$TAG" --check-dir release
 
     # 附件由下一步逐个发布，便于在请求结果不明确时先复查远端摘要。
     - name: Create or update release metadata

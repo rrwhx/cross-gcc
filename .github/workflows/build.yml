@@ -15,6 +15,7 @@ on:
       - 'get-latest-versions.sh'
       - 'test-toolchain.sh'
       - 'release-checksums.sh'
+      - 'download-releases.py'
       - '.github/actions/rolling-release/**'
       - '.github/workflows/build.yml'
   pull_request:
@@ -31,6 +32,7 @@ on:
       - 'get-latest-versions.sh'
       - 'test-toolchain.sh'
       - 'release-checksums.sh'
+      - 'download-releases.py'
       - '.github/actions/rolling-release/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:

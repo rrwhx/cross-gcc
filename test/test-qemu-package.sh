@@ -26,7 +26,10 @@ case "$host" in
     *) error "不支持的 QEMU 宿主架构: $host" ;;
 esac
 runner=()
-if [[ $host != "$(uname -m)" ]]; then runner=("qemu-$host"); fi
+if [[ $host != "$(uname -m)" ]]; then
+    qemu=$(find_qemu_user "$host" "${QEMU_DIR:-}") || error "未找到 qemu-$host"
+    runner=("$qemu")
+fi
 bin="$root/bin"
 data="$root/share/qemu"
 qemu_package_targets user_cpus system_cpus utils
