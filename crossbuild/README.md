@@ -33,9 +33,10 @@ target=riscv64-linux-gnu
 ./prepare-toolchain.sh --target "$target"
 args=(--target "$target" --toolchain "./cross-$target")
 
-# 完整 Programs 静态安装树和独立测试
-./crossbuild/build.py --release --static --strip "${args[@]}" --install-dir "programs-$target"
-./test/test-programs.sh --target "$target" --install-dir "programs-$target"
+# 同一次构建分别打包工具和开发库
+./crossbuild/build-programs.sh "${args[@]}"
+tar -xf "tools-$target.tar.gz"
+./test/test-programs.sh --target "$target" --install-dir "tools-$target"
 ./test/test-crossbuild.sh "${args[@]}"
 
 # 独立 Python 包以及每项单独编译的测试合集
@@ -43,12 +44,19 @@ args=(--target "$target" --toolchain "./cross-$target")
 ./crossbuild/build-python.sh python-dynamic "${args[@]}"
 ./crossbuild/build-benchmarks.sh "${args[@]}"
 
+# 架构无关的 Python 和 JavaScript 脚本测试
+./crossbuild/build-benchmark-scripts.sh
+
 # JavaScript 引擎分别编译，最后合并 part-*.tar.gz
 ./crossbuild/build-js.sh node "${args[@]}"
 ./crossbuild/build-js.sh jsc "${args[@]}"
 ./crossbuild/build-js.sh v8 --target "$target"
 ./crossbuild/build-js.sh bundle --target "$target"
 ```
+
+`build-programs.sh` 将同一次 `--release --static --strip` 构建得到的头文件和静态库移入 `libs`，其余工具和运行文件归入 `tools`。发布前实链 tree-sitter 与 zlib。需要自行安排安装目录时可直接调用 `build.py --release`。
+
+原生基准编译还需要 Autotools、GNU awk、Bison、Texinfo，以及 x86_64 的 NASM。glibc 基准使用独立构建目录，推荐先准备仓库的 glibc 工具链。脚本包不依赖目标编译器，版本、上游地址和 SHA256 随包保存在 `VERSIONS.txt`。详见 [测试入口](BENCHMARKS.md)。
 
 `test-programs.sh` 默认只在本机架构执行程序，跨架构时加 `--run` 使用 QEMU User。`test-crossbuild.sh` 会编译并运行 zlib 和 jemalloc 链接测试。两者与 Python 打包脚本可用 `--qemu-dir` 指定 QEMU User，否则从 `PATH` 查找。
 

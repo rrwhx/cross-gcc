@@ -15,6 +15,7 @@ on:
       - 'prepare-toolchain.sh'
       - 'test/test-programs.sh'
       - 'test/test-crossbuild.sh'
+      - 'test/test-benchmark-scripts.sh'
       - '.github/actions/rolling-release/**'
       - '.github/workflows/build-programs.yml'
   pull_request:
@@ -34,7 +35,6 @@ jobs:
         target: &program_targets [riscv64-linux-gnu, aarch64-linux-gnu, i686-linux-gnu, x86_64-linux-gnu, loongarch64-linux-gnu]
     env:
       TARGET: ${{ matrix.target }}
-      PACKAGE: programs-${{ matrix.target }}
 
     steps:
       - uses: actions/checkout@v5
@@ -43,7 +43,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake python3 git curl file gzip bzip2 xz-utils
+            build-essential cmake python3 git curl file gzip bzip2 xz-utils perl jq
 
       - name: Test package configuration
         run: python3 -B crossbuild/test_build.py
@@ -51,31 +51,27 @@ jobs:
       - name: Prepare cross toolchain
         run: bash .github/scripts/prepare-toolchain.sh "$TARGET"
 
-      - name: Build packages (static)
+      - name: Build and verify tools and development libraries
         run: |
-          dist="dist/$PACKAGE"
-          ./crossbuild/build.py --release --static --strip \
-            --target "$TARGET" ${TOOLCHAIN_DIR:+--toolchain "$TOOLCHAIN_DIR"} \
-            --install-dir "$dist" --manifest "$dist/manifests/$TARGET.json"
-          cp toolchain.txt "$dist/manifests/"
-          find "$dist" -type f | sort
-
-      - name: Verify static programs and run native smoke tests
-        run: ./test/test-programs.sh --target "$TARGET" --install-dir "dist/$PACKAGE"
+          ./crossbuild/build-programs.sh --target "$TARGET" ${TOOLCHAIN_DIR:+--toolchain "$TOOLCHAIN_DIR"} \
+            --work-dir "$RUNNER_TEMP/programs"
 
       - name: Smoke test default static linking and package version override
         if: matrix.target == 'x86_64-linux-gnu'
         run: ./test/test-crossbuild.sh --target "$TARGET" ${TOOLCHAIN_DIR:+--toolchain "$TOOLCHAIN_DIR"}
 
-      - name: Package
-        run: |
-          tar -czf "$PACKAGE.tar.gz" -C dist "$PACKAGE"
-          ls -lh "$PACKAGE.tar.gz"
-
-      - name: Upload artifacts
+      - name: Upload tools
         uses: actions/upload-artifact@v7
         with:
-          path: ${{ env.PACKAGE }}.tar.gz
+          path: tools-${{ matrix.target }}.tar.gz
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload development libraries
+        uses: actions/upload-artifact@v7
+        with:
+          path: libs-${{ matrix.target }}.tar.gz
           archive: false
           if-no-files-found: error
           retention-days: 7
@@ -192,7 +188,7 @@ jobs:
       - uses: actions/checkout@v5
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool cmake perl jq
+          sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool cmake perl jq bison gawk nasm texinfo
       - run: bash .github/scripts/prepare-toolchain.sh "$TARGET"
       - name: Build and package benchmarks
         run: |
@@ -205,8 +201,35 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  build-scripts:
+    needs: [build-js, build-python]
+    runs-on: ubuntu-26.04
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: '{part-node,part-jsc,part-v8,python}-x86_64-linux-gnu.tar.gz'
+          path: runtimes/
+          merge-multiple: true
+      - name: Package and test offline scripts with the actual runtimes
+        shell: bash
+        run: |
+          ./crossbuild/build-benchmark-scripts.sh
+          tar -xzf benchmarks-scripts.tar.gz
+          for part in runtimes/part-*.tar.gz; do tar -xzf "$part" -C runtimes; done
+          tar -xzf runtimes/python-x86_64-linux-gnu.tar.gz -C runtimes
+          export PATH="$PWD/runtimes/usr/bin:$PWD/runtimes/python-x86_64-linux-gnu/usr/bin:$PATH"
+          ./test/test-benchmark-scripts.sh benchmarks-scripts
+      - uses: actions/upload-artifact@v7
+        with:
+          path: benchmarks-scripts.tar.gz
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
   release:
-    needs: [build-programs, build-js, build-python, build-benchmarks]
+    needs: [build-programs, build-js, build-python, build-benchmarks, build-scripts]
     runs-on: ubuntu-26.04
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
@@ -221,14 +244,14 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@v8
         with:
-          pattern: '{programs,python,python-dynamic}-{riscv64,aarch64,i686,x86_64,loongarch64}-linux-gnu.tar.gz'
+          pattern: '{tools,libs,python,python-dynamic}-{riscv64,aarch64,i686,x86_64,loongarch64}-linux-gnu.tar.gz'
           path: release/
           merge-multiple: true
 
       - name: Download individual benchmarks
         uses: actions/download-artifact@v8
         with:
-          pattern: benchmarks-*.tar
+          pattern: 'benchmarks-*.tar*'
           path: release/
           merge-multiple: true
 
@@ -253,11 +276,13 @@ jobs:
             echo "Built (UTC) : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "Linkage     : static except python-dynamic (bundled glibc)"
             for target in {riscv64,aarch64,i686,x86_64,loongarch64}-linux-gnu; do
-              package="programs-$target"
-              tar -tzf "$package.tar.gz" "$package/manifests/$target.json" >/dev/null
-              echo
-              echo "[$target]"
-              tar -xOzf "$package.tar.gz" "$package/manifests/toolchain.txt"
+              for kind in tools libs; do
+                package="$kind-$target"
+                tar -tzf "$package.tar.gz" "$package/manifests/$target.json" >/dev/null
+                echo
+                echo "[$package]"
+                tar -xOzf "$package.tar.gz" "$package/manifests/toolchain.txt"
+              done
               for runtime in python python-dynamic; do
                 echo "[$runtime-$target]"
                 tar -xOzf "$runtime-$target.tar.gz" "$runtime-$target/VERSIONS.txt" "$runtime-$target/manifests/toolchain.txt"
@@ -269,6 +294,9 @@ jobs:
               echo "[$name]"
               tar -xOf "$name.tar" "$name/VERSIONS.txt"
             done
+            echo
+            echo "[benchmarks-scripts]"
+            tar -xOzf benchmarks-scripts.tar.gz benchmarks-scripts/VERSIONS.txt
             for archive in js-*.tar.gz; do
               echo
               echo "[${archive%.tar.gz}]"
@@ -284,33 +312,24 @@ jobs:
           body: |
             ## 交叉编译的程序与库
 
-            由 `crossbuild/build.py` 构建。Programs、JavaScript 和 Python 静态版均为静态链接，Python 动态版自带 glibc 和加载器。
+            按用途下载。同一架构的工具和开发库来自同一次构建。表中 `<target>` 例如 `riscv64-linux-gnu`。
 
-            ### 独立测试包
-            请下载对应架构的 `benchmarks-<target>.tar`，内含各项目的独立 .tar.gz 和 SHA256SUMS.txt。
-            解压后进入目录运行 `./run.sh`。tree-sitter 提供 C 静态库及头文件。
-            [测试程序清单与示例](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/crossbuild/BENCHMARKS.md)
+            | 类别 | 文件 | 内容 |
+            |------|------|------|
+            | 命令行工具 | `tools-<target>.tar.gz` | 压缩工具、SQLite、strace、fio、iperf3、CoreMark、mbw、memtester、stress-ng |
+            | 开发库 | `libs-<target>.tar.gz` | 静态库、头文件和开发元数据，包括 OpenSSL、tree-sitter、SQLite 和压缩库 |
+            | 运行时 | `python-<target>.tar.gz` | 静态 CPython、标准库和开发头文件 |
+            | 运行时 | `python-dynamic-<target>.tar.gz` | 支持原生扩展，自带 glibc 和加载器 |
+            | 运行时 | `js-<target>.tar.gz` | Node.js、JSC，部分架构含 d8 |
+            | 原生测试 | `benchmarks-<target>.tar` | x86_64、AArch64、RISC-V 64 的独立静态测试包，解开内层包后运行 `./run.sh` |
+            | 脚本测试 | `benchmarks-scripts.tar.gz` | 架构无关，复用上面的运行时，含 Octane、Node.js、JetStream 3 子项、pybench 和 PyPerformance 子项 |
 
-            ### 默认发布集
-            - 基准和压力测试：`coremark`、`fio`、`mbw`、`stress-ng`、`memtester`
-            - 系统调用跟踪：`strace`（目标原生 ABI）
-            - 网络吞吐量测试：`iperf3`（不含 OpenSSL、SCTP、`-C` 和 `--snd-timeout`）
-            - 压缩工具：`gzip`、`bzip2`、`xz`、`libdeflate-gzip`、`brotli`、`pigz`、`lz4`、`zstd`
-            - 压缩库及头文件：`libbz2`、`liblzma`、`libdeflate`、Brotli、`lz4`、`zstd`
-            - 数据库工具及静态库：`sqlite3`
-            - 静态库及头文件：`zlib`、`zlib-ng`、`snappy`
+            ### 脚本测试
+            解压脚本和所需运行时，将其 `usr/bin` 加入 PATH。在 `benchmarks-scripts/` 下执行 `./run.sh --help`。
+            `./run.sh octane node`、`./run.sh octane jsc` 和 `./run.sh octane d8` 共用一份 Octane 2.0 用例。
+            [原生与脚本测试的运行示例](https://github.com/${{ github.repository }}/blob/${{ github.sha }}/crossbuild/BENCHMARKS.md)
 
-            手动运行与自动构建均发布完整默认集。各架构使用的工具链来源和版本见 `VERSIONS.txt`。
-
-            ### 产物说明
-            | 文件 | 说明 |
-            |------|------|
-            | `programs-<target>.tar.gz` | 目标三元组对应的安装树和构建清单 |
-            | `js-<target>.tar.gz` | 同一架构的静态 JavaScript 运行时、版本和构建清单 |
-            | `python-<target>.tar.gz` | 静态 CPython、标准库、模块自检脚本和构建清单 |
-            | `python-dynamic-<target>.tar.gz` | 支持原生扩展的 CPython，附带 glibc 和加载器 |
-            | `SHA256SUMS.txt` | 所有文件的 SHA256 校验和 |
-            | `VERSIONS.txt` | 构建时间、链接方式及各架构的工具链版本 |
+            `VERSIONS.txt` 列出实际工具链与测试来源，`SHA256SUMS.txt` 可校验附件。原 `programs-<target>` 安装树已拆为 `tools` 和 `libs`。
 
             ### Python 运行时
             五个架构均提供两种 Python 包。请分别解压到新目录，保留整个 `usr/` 布局，在包目录执行 `usr/bin/python3 -I check.py` 自检。
@@ -321,24 +340,13 @@ jobs:
             ### JavaScript 运行时
             独立的 JS 包提供 `node` 和 `jsc`。x86_64、aarch64、riscv64 还包含 V8 的 `d8`，请将 `icudtl.dat` 和 `snapshot_blob.bin` 保留在 `d8` 旁边。LoongArch64 的 Node.js 默认启用 `--jitless`。i686 不发布 JS 包。
 
-            ### 包内布局 (保留安装后的目录层次)
-            ```
-            programs-<target>/
-            ├── usr/bin/          可执行程序和辅助脚本
-            ├── usr/lib/          静态库 (.a) 与 pkgconfig
-            ├── usr/include/      头文件
-            └── manifests/        构建清单和 toolchain.txt
-            ```
-
-            库保留完整层次, 可直接当 sysroot 追加使用:
-            ```
-            tar -xzf programs-riscv64-linux-gnu.tar.gz
-            root=programs-riscv64-linux-gnu
+            ### 使用开发库
+            `libs` 保留 `usr/include` 和 `usr/lib`，可在编译和链接时显式指定。
+            ```bash
+            tar -xzf libs-riscv64-linux-gnu.tar.gz
+            root=libs-riscv64-linux-gnu
             riscv64-linux-gnu-gcc -I "$root/usr/include" -L "$root/usr/lib" prog.c -lz -static
             ```
-
-            构建清单 (`manifests/*.json`) 记录了源码 URL/ref、编译器、
-            完整执行命令、产物 sha256 与耗时, 可用于复现构建。
 
             ### 支持架构
             riscv64, aarch64, i686, x86_64, loongarch64

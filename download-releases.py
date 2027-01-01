@@ -21,6 +21,7 @@ BENCHMARK_FILE = Path(__file__).resolve().parent / "crossbuild/benchmarks.txt"
 COMMON = ("riscv64", "aarch64", "x86_64")
 TARGETS = (*COMMON, "i686", "loongarch64")
 ARCHES = (*TARGETS, "riscv32")
+SCRIPT_PROJECTS = ("octane", "node-benchmark", "jetstream3", "pybench", "pyperformance")
 ALIASES = {"amd64": "x86_64", "arm64": "aarch64", "rv64": "riscv64", "rv32": "riscv32"}
 
 
@@ -31,11 +32,13 @@ def files(pattern, arches=TARGETS):
 # 当前工作流维护的滚动标签。帮助和筛选共用同一份包名、文件名与架构表。
 RELEASES = {
     "latest-programs": {
-        "programs": files("programs-{}-linux-gnu.tar.gz"),
+        "tools": files("tools-{}-linux-gnu.tar.gz"),
+        "libs": files("libs-{}-linux-gnu.tar.gz"),
         "python": files("python-{}-linux-gnu.tar.gz"),
         "python-dynamic": files("python-dynamic-{}-linux-gnu.tar.gz"),
         "js": files("js-{}-linux-gnu.tar.gz", (*COMMON, "loongarch64")),
         "benchmarks": files("benchmarks-{}-linux-gnu.tar", COMMON),
+        "benchmarks-scripts": {"benchmarks-scripts.tar.gz": None},
     },
     "latest-toolchain": {
         "cross": {
@@ -60,7 +63,10 @@ def catalog(projects):
     for tag, packages in RELEASES.items():
         yield f"  {tag:<22} {', '.join(packages)}"
     yield ""
-    yield "测试项目（--package 可直接使用下列名称）"
+    yield "脚本测试（-p 选择任一名称均下载同一个架构无关包，复用 Python 或 JS 运行时）"
+    yield "  " + ", ".join(SCRIPT_PROJECTS)
+    yield ""
+    yield "原生测试项目（--package 可直接使用下列名称）"
     if projects:
         yield textwrap.fill(", ".join(projects), width=78, initial_indent="  ", subsequent_indent="  ",
                             break_on_hyphens=False)
@@ -98,7 +104,9 @@ def arguments(projects):
   ./download-releases.py -r latest-qemu --check-dir ./release
   ./download-releases.py
   ./download-releases.py -r latest-programs
-  ./download-releases.py -r latest-programs -p python
+  ./download-releases.py -r latest-programs -p tools,libs -a rv64
+  ./download-releases.py -r latest-programs -p js,octane -a x86_64
+  ./download-releases.py -r latest-programs -p python,pybench -a aarch64
   ./download-releases.py -r latest-programs -p python-dynamic -a rv64
   ./download-releases.py -r latest-programs -a rv64 -p multiload,core-to-core
   ./download-releases.py -r latest-toolchain -f cross-riscv64-unknown-elf.tar.xz
@@ -153,6 +161,8 @@ def arguments(projects):
         p.error("没有匹配的滚动标签，可选 " + ", ".join(RELEASES))
     args.projects = []
     if args.package:
+        if any(matches(project, args.package) for project in SCRIPT_PROJECTS):
+            args.package.append("benchmarks-scripts")
         args.projects = [name for name in projects if matches(name, args.package)]
         args.release = [
             tag for tag in args.release
@@ -238,8 +248,10 @@ def select(items, args):
             if asset["state"] != "uploaded" or not matches(name, args.file):
                 continue
             package, arch = packages.get(name, ("", ""))
+            # 一个脚本包供所有架构使用，显式选择时允许与带架构的运行时一起下载。
             if args.arch and arch not in args.arch:
-                continue
+                if package != "benchmarks-scripts" or not (args.package or args.file):
+                    continue
             members = []
             if package == "benchmarks":
                 members = [f"{p}-{arch}-linux-gnu.tar.gz" for p in args.projects]

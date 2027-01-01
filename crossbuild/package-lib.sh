@@ -13,7 +13,7 @@ package_usage() {
   -j, --jobs N       编译线程数，默认由 build.py 探测
   -h, --help         显示帮助
 EOF
-    if [[ $kind != benchmarks ]]; then
+    if [[ $kind == js || $kind == python ]]; then
         echo "  --qemu-dir DIR     跨架构运行测试用的 QEMU User 目录"
     fi
     if [[ $kind == js ]]; then
@@ -35,7 +35,7 @@ package_init() {
     case $kind in
         python) selection='[python|python-dynamic]'; package=python ;;
         js) selection='node|jsc|v8|bundle'; package= ;;
-        benchmarks) selection=; package=benchmarks ;;
+        programs|benchmarks) selection=; package=$kind ;;
     esac
     while (( $# )); do
         case "$1" in
@@ -45,7 +45,7 @@ package_init() {
             --work-dir) require_option_value "$@"; work=$2; shift 2 ;;
             --output-dir) require_option_value "$@"; out=$2; shift 2 ;;
             --qemu-dir)
-                [[ $kind != benchmarks ]] || error "测试合集构建无需 QEMU"
+                [[ $kind == js || $kind == python ]] || error "该构建入口不接受 --qemu-dir"
                 require_option_value "$@"; qemu_dir=$2; shift 2 ;;
             -j|--jobs) require_positive_integer "$1" "${2:-}"; args+=(-j "$2"); shift 2 ;;
             --reuse) [[ $kind == js ]] || error "--reuse 仅用于 JS"; reuse=true; shift ;;

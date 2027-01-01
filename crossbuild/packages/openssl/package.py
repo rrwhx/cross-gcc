@@ -12,7 +12,7 @@ def recipe(PackageDef):
         products=("libcrypto.a", "libssl.a", "openssl/*.h"),
         name="openssl", version="3.5.10", description="OpenSSL LTS 静态开发库",
         source_url="https://github.com/openssl/openssl/releases/download/openssl-{ver}/openssl-{ver}.tar.gz",
-        build_system="custom", custom_builder="build_openssl", supports_shared=False,
+        build_system="custom", custom_builder="build_openssl", supports_shared=False, release_default=True,
         arches=tuple(PLATFORMS), linux_only=True,
     )
 

@@ -6,7 +6,7 @@ case "$TAG" in
     # 旧的三个分包仅用于清理，合并包上传并校验通过后再移除。
     latest-qemu)         managed='^qemu-((user|system|utils)-)?linux-[a-z0-9_]+\.tar\.xz$' ;;
     latest-toolchain)    managed='^cross-[a-z0-9_]+-(linux-(gnu|musl)|unknown-elf)\.tar\.xz$' ;;
-    latest-programs)     managed='^(benchmarks-(x86_64|aarch64|riscv64)-linux-gnu\.tar|((programs|js|python|python-dynamic)-[a-z0-9_]+-linux-(gnu|musl)|[a-z0-9_]+-programs|[a-z0-9-]+-(x86_64|aarch64|riscv64)-linux-gnu)\.tar\.gz)$' ;;
+    latest-programs)     managed='^(benchmarks-scripts\.tar\.gz|benchmarks-(x86_64|aarch64|riscv64)-linux-gnu\.tar|((programs|tools|libs|js|python|python-dynamic)-[a-z0-9_]+-linux-(gnu|musl)|[a-z0-9_]+-programs|[a-z0-9-]+-(x86_64|aarch64|riscv64)-linux-gnu)\.tar\.gz)$' ;;
     # 旧命名仅用于清理已发布的附件。
     latest-images)       managed='^(linux-[a-z0-9_]+-(image|headers|modules)|(linux-(image|headers|modules)|boot)-[a-z0-9_]+)\.tar\.gz$' ;;
     latest-mini-kernels) managed='^(linux-[a-z0-9_]+-image-min|(linux-image-min|boot-min)-[a-z0-9_]+)\.tar\.gz$' ;;
