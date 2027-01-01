@@ -445,6 +445,30 @@ configure_kernel_builtins() {
     done
 }
 
+# 从实际编译器和目标头文件读取版本，避免混用滚动发布中其他批次的版本说明。
+toolchain_versions() {
+    local prefix=$1 toolchain=$2 gcc_ver ld_ver glibc_ver target
+    target=$("${prefix}gcc" -dumpmachine) || return 1
+    gcc_ver=$("${prefix}gcc" -dumpfullversion) || return 1
+    ld_ver=$("${prefix}ld" -v) || return 1
+    printf 'Toolchain      : %s\nGCC            : %s\nbinutils       : %s\n' "$toolchain" "$gcc_ver" "${ld_ver##* }"
+    if [[ $target == *-linux-gnu ]]; then
+        glibc_ver=$("${prefix}gcc" -dM -E -include features.h - </dev/null |
+            awk '$2 == "__GLIBC__" { major = $3 }
+                 $2 == "__GLIBC_MINOR__" { minor = $3 }
+                 END { if (major == "" || minor == "") exit 1; print major "." minor }') || return 1
+        echo "glibc          : $glibc_ver"
+    fi
+}
+
+# 静态 QEMU 包的构建与独立验收共用同一份目标列表。
+qemu_package_targets() {
+    local -n users=$1 systems=$2 tools=$3
+    users=(aarch64 i386 loongarch64 riscv32 riscv64 x86_64)
+    systems=(aarch64 i386 loongarch64 riscv64 x86_64)
+    tools=(qemu-img qemu-io qemu-nbd qemu-storage-daemon)
+}
+
 # QEMU 用 i386 表示整个 32 位 x86 系列，保留工具链原有的目标三元组。
 qemu_arch_name() {
     case "$1" in

@@ -26,6 +26,10 @@
 | `build-native-llvm.sh` | 构建本机 LLVM/Clang 工具链 |
 | `build-target-libs.sh` | 交叉编译目标平台第三方库（zlib, zstd, lz4, snappy, jemalloc 等） |
 | `crossbuild/build.py` | 按包配方构建目标平台或本机的第三方库和程序 |
+| [`crossbuild/build-python.sh`、`build-js.sh`、`build-benchmarks.sh`](crossbuild/README.md#本地打包) | 构建并打包 Python、JavaScript 和测试合集 |
+| [`prepare-toolchain.sh`](prepare-toolchain.sh) | 下载、解压工具链，或检查本机已有编译器 |
+| [`build-kernel-packages.sh`](build-kernel-packages.sh) | 一次构建标准和最小内核的四个发布包 |
+| [`build-qemu-package.sh`](build-qemu-package.sh) | 按 CI 配置构建、验证并打包静态 QEMU |
 | `build-busybox.sh` | 交叉编译 BusyBox 并生成 initramfs |
 | `build-kernel.sh` | 交叉编译 Linux 内核和模块，可导出外部模块开发环境 |
 | `build-mini-kernel.sh` | 生成最小内核配置并构建，支持仅生成配置 |
@@ -36,11 +40,15 @@
 | `install-flex-bison.sh` | 从源码编译安装 flex + bison + texinfo |
 | `prepare-gcc.sh` | GCC 源码预处理（下载 gmp/mpfr/mpc/isl 等依赖） |
 | [`download-releases.py`](download-releases.py) | 按发布标签、架构、包名或文件名下载 GitHub Release 附件 |
+| [`release-checksums.sh`](release-checksums.sh) | 离线生成或核对发布目录的 SHA256 校验清单 |
 | `get-latest-versions.sh` | 获取各组件最新发布版本号 |
 | `env-macos.sh` | macOS 环境适配封装（自动设置 GNU 工具路径） |
 | `build-toolchain-llvm-batch.sh` | 批量构建单版本 × 多架构 LLVM 工具链 |
 | `run-build-presets.sh` | 执行原生及多版本交叉 GCC/LLVM 构建配方 |
 | `test-toolchain.sh` | 工具链冒烟测试：编译 C/C++/Fortran 并经 qemu-user 运行 |
+| `test/test-programs.sh` | 检查 Programs 安装树，测试压缩工具与 mbw |
+| `test/test-crossbuild.sh` | 实编译并运行指定版本的 zlib 和默认静态 jemalloc 链接测试 |
+| `test/test-qemu-package.sh` | 检查已解压的 QEMU 包、固件、SLIRP 网络和磁盘读写 |
 | `test/test-qemu-run.sh` | QEMU 系统模拟冒烟测试：启动内核 + initramfs |
 | `test/test-kernel-packages.sh` | 测试两种启动包、模块依赖及外部模块的编译、加载和卸载 |
 | `build-qemu.sh` | 从源码构建 QEMU（系统模拟 + 用户态模拟），供测试脚本使用 |
@@ -476,13 +484,18 @@ Flang 的部分源文件编译时占用数 GB 内存；16 GB 内存的机器建�
 构建产物可通过 QEMU 做冒烟测试：
 
 ```bash
+# 下载仓库工具链并打印版本。已解压的目录直接复用，更新时请指定新的 --work-dir
+./prepare-toolchain.sh --target riscv64-linux-gnu
+# 只检查 PATH 中安装的工具链
+./prepare-toolchain.sh --target riscv64-linux-gnu --system
+
 # 1) 编译器冒烟测试：编译 C/C++/Fortran 并在 qemu-user 下运行
 #    需要 qemu-<arch>（系统包 qemu-user，或用 build-qemu.sh 构建）
 ./test-toolchain.sh --toolchain-dir ./cross-riscv64-linux-gnu --target riscv64-linux-gnu
 
 # CI 严格模式：缺少选定语言编译器或需要运行的 QEMU 时判定失败
 ./test-toolchain.sh --toolchain-dir ./cross-riscv64-linux-gnu \
-    --target riscv64-linux-gnu --languages c,c++,fortran --strict
+    --target riscv64-linux-gnu --languages c,c++,fortran --strict --check-host-static --check-cmake
 
 # 仅编译（无 qemu 环境）/ 额外测试动态链接与共享库加载
 ./test-toolchain.sh --toolchain-dir ./cross-aarch64-linux-gnu \
@@ -496,7 +509,10 @@ Flang 的部分源文件编译时占用数 GB 内存；16 GB 内存的机器建�
 # 直接测试单个已解压的启动包
 ./test/test-qemu-run.sh --arch x86_64 --bundle-dir ./linux-min-x86_64 --qemu-dir /usr/bin
 
-# 当前目录放齐同架构四个 tar.gz 发布包，按 CI 流程验证
+# 共用 BusyBox、CoreMark 和 initramfs，一次生成同架构的四个内核包
+./build-kernel-packages.sh --arch riscv64 --toolchain-dir ./cross-riscv64-linux-gnu
+
+# 在四个 tar.gz 包所在目录验证启动和外部模块
 ./test/test-kernel-packages.sh --arch riscv64 --qemu-dir /usr/bin \
     --cross-compile ./cross-riscv64-linux-gnu/bin/riscv64-linux-gnu-
 
@@ -505,6 +521,7 @@ Flang 的部分源文件编译时占用数 GB 内存；16 GB 内存的机器建�
 ./build-qemu.sh --arch aarch64,loongarch64,riscv64,i686,x86_64 --deps
 ```
 
+`--check-host-static` 要求宿主端编译器、编译后端和 binutils 为静态链接。`--check-cmake` 使用随附的 `toolchain.cmake` 交叉编译一个 C/C++ 静态库。两项默认关闭。
 工具链测试的 `--strict` 只要求执行所选模式的测试项。使用 `--run-mode none` 或 `static` 时，主动省略的运行项不算缺失。
 系统模拟测试若全部跳过会返回失败。加上 `--strict` 后，任何跳过或缺少内核关机消息的测试都会失败。
 批量构建会继续执行后续任务并汇总所有失败，最终只要有失败就返回非零退出码。
@@ -514,19 +531,34 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 
 ### CI/CD
 
-项目包含四个 GitHub Actions 工作流。
+四条 GitHub Actions 工作流统一使用 Ubuntu 26.04。工具链测试使用系统 QEMU User 运行各架构的静态程序，包括 LoongArch。
 
 - **`build.yml`** 构建 GCC 交叉编译工具链 `cross-<target>.tar.xz`，经 `test-toolchain.sh` 冒烟测试后发布到 `latest-toolchain`。32 位 x86 使用 `cross-i686-linux-gnu.tar.xz`，静态测试程序由 `qemu-i386` 运行。
 - **`build-programs.yml`** 将目标程序和库发布到 `latest-programs`。`programs-<target>.tar.gz` 解压到同名目录，保留 `usr/bin/`、`usr/lib/`、`usr/include/` 和 `manifests/`。例如 RISC-V 的目标三元组是 `riscv64-linux-gnu`。
 - **`build-kernel-boot-bundles.yml`** 在 Ubuntu 26.04 上构建并测试内核发布包。每个架构的两种内核共用 Linux 源码、BusyBox、CoreMark 和 initramfs。
-- **`build-qemu.yml`** 在 Ubuntu 24.04 容器中构建静态 QEMU，将 User、System 和 Utils 合并为一个压缩包发布到 `latest-qemu`。
+- **`build-qemu.yml`** 在 Ubuntu 26.04 容器中构建静态 QEMU，将 User、System 和 Utils 合并为一个压缩包发布到 `latest-qemu`。
 
-程序包和内核构建共用 `.github/scripts/prepare-toolchain.sh`，按目标三元组下载 `latest-toolchain` 中已发布的 glibc 工具链。
-同一提交触发多条工作流时，程序包和内核构建不会等待新工具链发布。仅内核工作流在 i686 附件返回 HTTP 404 时使用 Ubuntu 交叉工具链。
-两个工作流都在 `VERSIONS.txt` 记录各架构实际使用的工具链来源及 GCC、binutils、glibc 版本。
+程序包和内核构建通过 `prepare-toolchain.sh` 优先使用 `latest-toolchain` 的 glibc 工具链，不等待同一提交的新工具链发布。
+当发布清单中没有目标附件时，CI 安装 Ubuntu 的 GCC、G++ 和对应架构的 glibc 开发包。网络故障、摘要不符、解压失败或编译器目标不符都会使任务失败。
+`VERSIONS.txt` 记录各任务实际使用的工具链来源和版本。V8 继续使用 Chromium 的 Clang 和 sysroot，单独记录静态运行库所用的 GCC。
 
-各工作流按标签串行更新滚动 Release，保留固定下载地址。发布时覆盖同名附件，提供 `VERSIONS.txt` 和 `SHA256SUMS.txt`。
-远端附件全部通过 SHA256 校验后，CI 将对应的 `latest-*` 标签移到构建提交，再清理本工作流已停发的包，保留其他手动上传的附件。
+四条工作流共用 [rolling-release](.github/actions/rolling-release/action.yml)，按标签串行更新 Release，保留固定下载地址。
+CI 跳过 SHA256 一致的附件，逐个上传有变化的包，再上传 `VERSIONS.txt` 和 `SHA256SUMS.txt`。上传结果不明确时先复查远端摘要，每个文件最多上传三次。
+全部附件复核通过后，CI 将对应的 `latest-*` 标签移到构建提交，再清理本工作流已停发的包。手动上传的附件会保留，同名且内容不同会中止发布。
+
+#### 本地校验发布包
+
+`release-checksums.sh` 使用与 CI 相同的规则，检查指定目录下的 `.tar.gz`、`.tar.xz`、`.tar` 和 `VERSIONS.txt`。省略目录时使用 `release/`。
+
+```bash
+# 为自己准备的发布包生成或更新 SHA256SUMS.txt
+./release-checksums.sh generate release/
+
+# 下载完整的一组附件后，直接用原始清单核对文件名和内容
+./release-checksums.sh verify downloads/releases/latest-qemu/
+```
+
+`verify` 不修改文件。缺包、多包或内容变化都会报错。只下载部分附件时，使用下方下载脚本自带的逐包校验即可。
 
 #### 下载发布包
 
@@ -578,9 +610,18 @@ qemu-img create -f qcow2 disk.qcow2 1G
 qemu-img info disk.qcow2
 ```
 
-安装依赖后，在仓库根目录执行 `GITHUB_SHA=$(git rev-parse HEAD) bash .github/scripts/build-qemu-release.sh` 原生构建宿主机对应的包。
-三个宿主包统一使用 `versions.env` 中的 `QEMU_REF`。
-在 x86_64 上交叉构建 RISC-V 宿主包时，按 `.github/workflows/build-qemu.yml` 配置 Ubuntu 24.04 Multiarch，安装 RISC-V 交叉编译器和 `:riscv64` 开发库，再为上述命令设置 `QEMU_HOST=riscv64`。
+按 [.github/workflows/build-qemu.yml](.github/workflows/build-qemu.yml) 准备静态依赖后，在仓库根目录运行以下命令。三个宿主包共用 `versions.env` 中的 `QEMU_REF`。
+
+```bash
+# 原生构建并验证，输出到 release/
+./build-qemu-package.sh -j 8
+# 独立验证已解压的包
+./test/test-qemu-package.sh --install-dir ./qemu-linux-x86_64
+
+# 从 x86_64 交叉构建 RISC-V 宿主包，需先在 Ubuntu 26.04 容器配置 Multiarch 和目标开发库
+./build-qemu-package.sh --host riscv64 -j 8
+```
+
 `build-qemu.sh --arch` 指定模拟目标，上游 configure 参数可在 `--` 后传递。
 
 #### 程序与静态库

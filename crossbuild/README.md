@@ -24,6 +24,36 @@
 
 并发优先级为 `-j/--jobs`、`JOBS`、系统可用 CPU。自动模式考虑 CPU 亲和性及容器配额；Node、V8 每任务按 2 GiB，JSC 按 4 GiB 估算内存上限。手动值不截断。程序包按依赖顺序构建，NPB 等需要串行生成的步骤保留上游顺序。
 
+## 本地打包
+
+以下命令与 Programs 工作流使用相同的脚本，需要 `jq`、GNU 工具和各项目的编译依赖。`--toolchain` 指定工具链目录，省略时使用系统编译器。压缩包默认写入当前目录，可通过 `--output-dir` 修改。不同目标和运行时应使用独立的 `--work-dir`。
+
+```bash
+target=riscv64-linux-gnu
+./prepare-toolchain.sh --target "$target"
+args=(--target "$target" --toolchain "./cross-$target")
+
+# 完整 Programs 静态安装树和独立测试
+./crossbuild/build.py --release --static --strip "${args[@]}" --install-dir "programs-$target"
+./test/test-programs.sh --target "$target" --install-dir "programs-$target"
+./test/test-crossbuild.sh "${args[@]}"
+
+# 独立 Python 包以及每项单独编译的测试合集
+./crossbuild/build-python.sh python "${args[@]}"
+./crossbuild/build-python.sh python-dynamic "${args[@]}"
+./crossbuild/build-benchmarks.sh "${args[@]}"
+
+# JavaScript 引擎分别编译，最后合并 part-*.tar.gz
+./crossbuild/build-js.sh node "${args[@]}"
+./crossbuild/build-js.sh jsc "${args[@]}"
+./crossbuild/build-js.sh v8 --target "$target"
+./crossbuild/build-js.sh bundle --target "$target"
+```
+
+`test-programs.sh` 默认只在本机架构执行程序，跨架构时加 `--run` 使用 QEMU User。`test-crossbuild.sh` 会编译并运行 zlib 和 jemalloc 链接测试。两者与 Python 打包脚本可用 `--qemu-dir` 指定 QEMU User，否则从 `PATH` 查找。
+
+JavaScript 跨架构执行时默认下载本仓库的静态 QEMU，也可用 `--qemu-dir` 指定本地版本。`--reuse` 重新校验并运行已有的 `stage/`。`bundle` 从当前目录或 `--work-dir` 指定的分包目录合并。LoongArch 只构建 Node 和 JSC，V8 所需的 Chromium sysroot 暂不支持该架构。
+
 ## 选择工具链和 ISA
 
 ```bash

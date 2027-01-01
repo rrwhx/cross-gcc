@@ -14,6 +14,7 @@ on:
       - 'install-prerequisites.sh'
       - 'get-latest-versions.sh'
       - 'test-toolchain.sh'
+      - 'release-checksums.sh'
       - '.github/actions/rolling-release/**'
       - '.github/workflows/build.yml'
   pull_request:
@@ -29,13 +30,14 @@ on:
       - 'install-prerequisites.sh'
       - 'get-latest-versions.sh'
       - 'test-toolchain.sh'
+      - 'release-checksums.sh'
       - '.github/actions/rolling-release/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
 
 jobs:
   versions:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     outputs:
       gcc_ver: ${{ steps.versions.outputs.gcc_ver }}
       binutils_ver: ${{ steps.versions.outputs.binutils_ver }}
@@ -110,7 +112,7 @@ jobs:
 
   build:
     needs: versions
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
 
     strategy:
       matrix:
@@ -214,36 +216,10 @@ jobs:
               --static --install-dir "./cross-$TRIPLE" --clean
           fi
 
-      # 复用 lib.sh 的 verify_static_binaries，避免校验规则在 CI 与脚本中重复实现。
-      # --require: 缺失即失败，防止路径变化导致校验被静默跳过。
-      - name: Verify toolchain is statically linked
-        env:
-          LIBC: ${{ matrix.libc }}
-          TRIPLE: ${{ steps.triple.outputs.target }}
-        run: |
-          source ./lib.sh
-          prefix="./cross-$TRIPLE"
-          gcc_bin="$prefix/bin/$TRIPLE-gcc"
-          [ -x "$gcc_bin" ] || error "工具链驱动缺失: $gcc_bin"
-          libexec=$(dirname "$("$gcc_bin" -print-prog-name=cc1)")
-          required=(
-            "$prefix/bin/$TRIPLE-as" "$prefix/bin/$TRIPLE-ld"
-            "$prefix/bin/$TRIPLE-ar" "$prefix/bin/$TRIPLE-objdump"
-            "$gcc_bin" "$prefix/bin/$TRIPLE-g++"
-            "$libexec/cc1" "$libexec/cc1plus"
-            "$libexec/lto1" "$libexec/collect2"
-          )
-          # 裸机工具链只启用 c,c++，没有 Fortran
-          if [ "$LIBC" != newlib ]; then
-            required+=("$prefix/bin/$TRIPLE-gfortran" "$libexec/f951")
-          fi
-          verify_static_binaries --require "${required[@]}"
-
       - name: Install qemu-user (for smoke test)
         run: |
-          sudo apt-get install -y --no-install-recommends qemu-user qemu-user-static
+          sudo apt-get install -y --no-install-recommends qemu-user
 
-      # Ubuntu 22.04 的 QEMU 包不含 LoongArch 用户态模拟器，该架构仅验证编译。
       - name: Smoke test toolchain
         run: |
           languages=c,c++,fortran
@@ -253,20 +229,8 @@ jobs:
           ./test-toolchain.sh \
             --toolchain-dir ./cross-${{ steps.triple.outputs.target }} \
             --target ${{ steps.triple.outputs.target }} \
-            --run-mode "${{ matrix.arch == 'loongarch64' && 'none' || 'static' }}" --languages "$languages" --strict
-
-      - name: Check CMake toolchain
-        env:
-          TRIPLE: ${{ steps.triple.outputs.target }}
-        run: |
-          src="test-toolchain-$TRIPLE"
-          cat > "$src/CMakeLists.txt" <<'EOF'
-          cmake_minimum_required(VERSION 3.16)
-          project(smoke LANGUAGES C CXX)
-          add_library(smoke STATIC hello.c hello.cpp)
-          EOF
-          cmake -S "$src" -B "$src/build" -DCMAKE_TOOLCHAIN_FILE="$PWD/cross-$TRIPLE/toolchain.cmake"
-          cmake --build "$src/build"
+            --run-mode static --languages "$languages" --strict \
+            --check-host-static --check-cmake
 
       - name: Package toolchain
         run: |
@@ -278,7 +242,7 @@ jobs:
         if: failure()
         run: |
           echo "::group::日志目录"
-          ls -lhR logs-* 2>/dev/null | head -60 || echo "(无 logs-* 目录)"
+          find logs-* -maxdepth 2 -type f -printf '%s %p\n' 2>/dev/null | sed -n '1,60p' || echo "(无 logs-* 目录)"
           echo "::endgroup::"
           for f in logs-*/*.log; do
             [ -f "$f" ] || continue
@@ -301,7 +265,7 @@ jobs:
 
   release:
     needs: build
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
       contents: write
@@ -329,7 +293,7 @@ jobs:
           cat "$f"
           echo "::endgroup::"
           cat "$f" >> "$GITHUB_ENV"
-          . "$f"
+          source artifacts/versions.txt
           case "$VERSION_SOURCE" in
             latest) note="上游最新发布版" ;;
             pinned) note="versions.env 固定版本 (上游版本获取失败时的回落)" ;;

@@ -19,34 +19,24 @@ runs:
   steps:
     - name: Check release files and generate checksums
       shell: bash
-      run: |
-        cd release || exit 1
-        shopt -s nullglob
-        packages=(*.tar.gz *.tar.xz *.tar)
-        [[ ${#packages[@]} -gt 0 ]] || { echo "::error::没有待发布的包"; exit 1; }
-        for file in "${packages[@]}" VERSIONS.txt; do
-          [[ -s "$file" ]] || { echo "::error::缺少发布文件或文件为空: $file"; exit 1; }
-        done
-        sha256sum -- "${packages[@]}" VERSIONS.txt > SHA256SUMS.txt
+      run: bash ./release-checksums.sh generate
 
-    - name: Create or update release
-      id: publish
+    # 附件由下一步逐个发布，便于在请求结果不明确时先复查远端摘要。
+    - name: Create or update release metadata
+      id: release
       uses: softprops/action-gh-release@v3
       with:
         tag_name: ${{ inputs.tag_name }}
         target_commitish: ${{ github.sha }}
         name: ${{ inputs.name }}
         body: ${{ inputs.body }}
-        files: release/*
-        fail_on_unmatched_files: true
-        overwrite_files: true
         make_latest: ${{ inputs.make_latest }}
         prerelease: false
 
-    - name: Verify uploaded files, update tag and remove obsolete packages
+    - name: Upload and verify assets, update tag and remove obsolete packages
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
         TAG: ${{ inputs.tag_name }}
-        RELEASE_ID: ${{ steps.publish.outputs.id }}
-      run: bash "$GITHUB_ACTION_PATH/finalize.sh"
+        RELEASE_ID: ${{ steps.release.outputs.id }}
+      run: bash "$GITHUB_ACTION_PATH/publish.sh"

@@ -15,7 +15,7 @@ import tempfile
 import textwrap
 from urllib.error import HTTPError
 
-REPO = "rrwhx/cross-gcc"
+REPO = os.environ.get("GITHUB_REPOSITORY", "rrwhx/cross-gcc")
 API = f"https://api.github.com/repos/{REPO}/releases"
 BENCHMARK_FILE = Path(__file__).resolve().parent / "crossbuild/benchmarks.txt"
 COMMON = ("riscv64", "aarch64", "x86_64")

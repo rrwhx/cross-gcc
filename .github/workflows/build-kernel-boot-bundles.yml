@@ -7,6 +7,9 @@ on:
       - 'versions.env'
       - 'build-busybox.sh'
       - 'build-kernel.sh'
+      - 'build-kernel-packages.sh'
+      - 'prepare-toolchain.sh'
+      - 'download-releases.py'
       - 'build-mini-kernel.sh'
       - 'configs/kernel/**'
       - 'lib.sh'
@@ -15,6 +18,7 @@ on:
       - 'test/test-kernel-packages.sh'
       - 'test/test-qemu-run.sh'
       - '.github/scripts/prepare-toolchain.sh'
+      - 'release-checksums.sh'
       - '.github/actions/rolling-release/**'
       - '.github/workflows/build-kernel-boot-bundles.yml'
   pull_request:
@@ -79,78 +83,10 @@ jobs:
           "/usr/bin/qemu-system-$(qemu_arch_name "$ARCH")" --version
 
       - name: Prepare cross toolchain
-        run: bash .github/scripts/prepare-toolchain.sh "$ARCH-linux-gnu" --allow-ubuntu-i686
-
-      - name: Build shared BusyBox initramfs and CoreMark
-        run: |
-          ./build-busybox.sh --arch "$ARCH" --coremark --cross-compile "$CROSS_PREFIX"
-          cp -p "build-busybox-$ARCH/busybox" "busybox-$ARCH"
-          source ./lib.sh
-          clean_build_dir "build-busybox-$ARCH" "logs-busybox-$ARCH" true
-
-      - name: Record build versions
-        run: |
-          source ./lib.sh
-          coremark_commit=$(git -C "src-busybox-$ARCH/coremark" rev-parse HEAD)
-          {
-            echo "Repository     : $GITHUB_SHA"
-            echo "Build ID       : $GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
-            echo "Target         : $ARCH-linux-gnu"
-            echo "Kernel arch    : $(kernel_arch_name "$ARCH")"
-            echo "Linux kernel   : $LINUX_VER"
-            echo "BusyBox        : $BUSYBOX_VER"
-            echo "CoreMark       : $coremark_commit"
-            cat toolchain.txt
-            echo "Built (UTC)    : $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          } > VERSIONS.txt
+        run: bash .github/scripts/prepare-toolchain.sh "$ARCH-linux-gnu"
 
       - name: Build and package both kernels
-        env:
-          INSTALL_MOD_STRIP: '1'
-        run: |
-          source ./lib.sh
-          for variant in standard minimal; do
-            suffix=""
-            options=(--with-headers)
-            if [[ "$variant" == minimal ]]; then
-              suffix=-min
-              options=(--image-only --defconfig "configs/kernel/${ARCH}_qemu_virt_min_defconfig")
-            fi
-            bundle="linux$suffix-$ARCH"
-            image="linux-$ARCH-image$suffix.tar.gz"
-
-            # 两次构建共享同一版本的干净源码，各自使用独立的 O= 和输出目录。
-            echo "::group::构建 $bundle"
-            ./build-kernel.sh --arch "$ARCH" --cross-compile "$CROSS_PREFIX" \
-              --linux-ver "$LINUX_VER" "${options[@]}" \
-              --build-dir "build-$bundle" --log-dir "logs-$bundle" --output "$bundle/boot"
-            echo "::endgroup::"
-
-            release=$(<"build-$bundle/include/config/kernel.release")
-            [[ -n "$release" ]] || error "$bundle 缺少内核发行版本"
-            clean_build_dir "build-$bundle" "logs-$bundle" true
-            mkdir -p "$bundle/bin" "$bundle/manifests"
-            config_sha=$(sha256sum "$bundle/boot/config" | cut -d' ' -f1)
-            {
-              cat VERSIONS.txt
-              echo "Kernel release : $release"
-              echo "Config SHA256  : $config_sha"
-            } > "$bundle/manifests/image.txt"
-            cp "initrd-$ARCH.cpio" "$bundle/boot/initrd.cpio"
-            cp -p "busybox-$ARCH" "$bundle/bin/busybox"
-            cp -p "coremark-$ARCH" "$bundle/bin/coremark"
-            write_qemu_boot_script "$ARCH" "$bundle"
-
-            # 每个包只携带自己的文件和清单，解压顺序不限。
-            if [[ "$variant" == standard ]]; then
-              mv "$bundle/boot/"{build,lib} "$bundle/"
-              cp "$bundle/manifests/"{image,headers}.txt
-              cp "$bundle/manifests/"{image,modules}.txt
-              tar -czf "linux-$ARCH-headers.tar.gz" "$bundle/build" "$bundle/manifests/headers.txt"
-              tar -czf "linux-$ARCH-modules.tar.gz" "$bundle/lib/modules/$release" "$bundle/manifests/modules.txt"
-            fi
-            tar -czf "$image" "$bundle/boot.sh" "$bundle/boot" "$bundle/bin" "$bundle/manifests/image.txt"
-          done
+        run: ./build-kernel-packages.sh --arch "$ARCH" --cross-compile "$CROSS_PREFIX"
 
       - name: Test standalone images and load an external module
         run: |

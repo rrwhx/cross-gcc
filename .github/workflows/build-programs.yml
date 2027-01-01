@@ -9,21 +9,25 @@ on:
       - 'lib.sh'
       - 'download.sh'
       - 'mirrors.sh'
+      - 'release-checksums.sh'
       - '.github/scripts/prepare-toolchain.sh'
-      - '.github/scripts/package-benchmark.sh'
-      - '.github/scripts/bundle-benchmarks.sh'
-      - '.github/scripts/publish-programs.sh'
-      - '.github/scripts/build-js-runtime.sh'
-      - '.github/scripts/build-python-runtime.sh'
+      - 'download-releases.py'
+      - 'prepare-toolchain.sh'
+      - 'test/test-programs.sh'
+      - 'test/test-crossbuild.sh'
       - '.github/actions/rolling-release/**'
       - '.github/workflows/build-programs.yml'
   pull_request:
     branches: [main, master]
   workflow_dispatch:
 
+# CMake 4 构建仍声明早期兼容版本的第三方源码。
+env:
+  CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+
 jobs:
   build-programs:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
@@ -51,82 +55,17 @@ jobs:
         run: |
           dist="dist/$PACKAGE"
           ./crossbuild/build.py --release --static --strip \
-            --target "$TARGET" --toolchain "./cross-$TARGET" \
+            --target "$TARGET" ${TOOLCHAIN_DIR:+--toolchain "$TOOLCHAIN_DIR"} \
             --install-dir "$dist" --manifest "$dist/manifests/$TARGET.json"
           cp toolchain.txt "$dist/manifests/"
           find "$dist" -type f | sort
 
-      - name: Verify target architecture and static linking
-        run: |
-          for tool in coremark fio mbw strace stress-ng memtester iperf3 lz4 zstd sqlite3 \
-                      gzip bzip2 xz libdeflate-gzip brotli pigz; do
-            [[ -x "dist/$PACKAGE/usr/bin/$tool" ]] || { echo "::error::缺少 $tool"; exit 1; }
-          done
-          # 与交叉编译器生成的目标文件对照，避免把宿主机程序打入目标包。
-          elf_arch() {
-            LC_ALL=C "${CROSS_PREFIX}readelf" -h "$1" | awk '/Class:|Machine:/'
-          }
-          "${CROSS_PREFIX}gcc" -x c -c /dev/null -o "$RUNNER_TEMP/target.o"
-          expected=$(elf_arch "$RUNNER_TEMP/target.o")
-          [[ -n "$expected" ]] || exit 1
-          # 静态链接是硬要求: 发布树中任何动态链接的 ELF 可执行文件直接失败。
-          # 只看 ELF executable: 库(.a/.so)、头文件、脚本、man 页都不适用
-          fail=0; checked=0
-          while IFS= read -r f; do
-            desc=$(file -b "$f")
-            case "$desc" in
-              *ELF*executable*)
-                checked=$((checked+1))
-                echo "$f: $desc"
-                [[ $(elf_arch "$f") == "$expected" ]] || { echo "::error::$f 架构与 $TARGET 不符"; exit 1; }
-                case "$desc" in
-                  *"statically linked"*|*"static-pie linked"*) ;;
-                  *) echo "::error::$f 不是静态链接"; fail=1 ;;
-                esac
-                ;;
-            esac
-          done < <(find "dist/$PACKAGE" -type f)
-          echo "已检查 $checked 个 ELF 可执行文件"
-          [ "$checked" -gt 0 ] || { echo "::error::未找到任何可执行产物, 构建可能异常"; exit 1; }
-          exit $fail
-
-      - name: Round-trip compression tools
-        if: matrix.target == 'x86_64-linux-gnu'
-        run: |
-          bin="dist/$PACKAGE/usr/bin"
-          input="$RUNNER_TEMP/compression-input"
-          printf 'crossbuild\0compression\377\n' > "$input"
-          for tool in gzip bzip2 xz libdeflate-gzip brotli pigz; do
-            echo "Testing $tool"
-            "$bin/$tool" -c < "$input" > "$input.$tool"
-            "$bin/$tool" -dc < "$input.$tool" | cmp - "$input"
-          done
-          "$bin/libdeflate-gunzip" -c < "$input.gzip" | cmp - "$input"
-          "$bin/unpigz" -c < "$input.libdeflate-gzip" | cmp - "$input"
-          "$bin/gzip" -dc < "$input.pigz" | cmp - "$input"
+      - name: Verify static programs and run native smoke tests
+        run: ./test/test-programs.sh --target "$TARGET" --install-dir "dist/$PACKAGE"
 
       - name: Smoke test default static linking and package version override
         if: matrix.target == 'x86_64-linux-gnu'
-        run: |
-          # 在宿主机上直接运行，额外构建的库不进入发布包。
-          "dist/$PACKAGE/usr/bin/mbw" -n 1 1
-          work="$RUNNER_TEMP/crossbuild-smoke"
-          ./crossbuild/build.py zlib@1.3.1 jemalloc \
-            --target "$TARGET" --toolchain "./cross-$TARGET" --work-dir "$work"
-          root="$work/install/usr"
-          cat > "$work/check.c" <<'EOF'
-          #include <jemalloc/jemalloc.h>
-          #include <string.h>
-          #include <zlib.h>
-          int main(void) {
-              const char *version;
-              size_t size = sizeof(version);
-              return mallctl("version", &version, &size, NULL, 0) || strcmp(zlibVersion(), "1.3.1");
-          }
-          EOF
-          "${CROSS_PREFIX}gcc" -static -I"$root/include" "$work/check.c" \
-            "$root/lib/libjemalloc.a" "$root/lib/libz.a" -lm -pthread -ldl -o "$work/check"
-          "$work/check"
+        run: ./test/test-crossbuild.sh --target "$TARGET" ${TOOLCHAIN_DIR:+--toolchain "$TOOLCHAIN_DIR"}
 
       - name: Package
         run: |
@@ -143,7 +82,7 @@ jobs:
 
   build-python:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
@@ -162,7 +101,9 @@ jobs:
       - name: Prepare cross toolchain
         run: bash .github/scripts/prepare-toolchain.sh "$TARGET"
       - name: Build and test CPython
-        run: bash .github/scripts/build-python-runtime.sh "$TARGET" "$PACKAGE"
+        run: |
+          ./crossbuild/build-python.sh "$PACKAGE" --target "$TARGET" ${TOOLCHAIN_DIR:+--toolchain "$TOOLCHAIN_DIR"} \
+            --work-dir "$RUNNER_TEMP/$PACKAGE-$TARGET"
       - uses: actions/upload-artifact@v7
         with:
           path: ${{ matrix.package }}-${{ matrix.target }}.tar.gz
@@ -173,7 +114,7 @@ jobs:
   build-js:
     # 大型运行时按架构、引擎独立编译，复用已通过测试的安装树。
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
@@ -191,10 +132,10 @@ jobs:
       - uses: actions/checkout@v5
       - name: Reuse verified runtime
         id: runtime-cache
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
-          path: js-stage
-          key: js-${{ matrix.target }}-${{ matrix.runtime }}-${{ hashFiles(format('crossbuild/packages/{0}/**', matrix.runtime), 'crossbuild/*.py', '.github/scripts/build-js-runtime.sh', 'versions.env') }}
+          path: js-work/stage
+          key: js-${{ matrix.target }}-${{ matrix.runtime }}-${{ hashFiles(format('crossbuild/packages/{0}/**', matrix.runtime), 'crossbuild/*.py', 'crossbuild/build-js.sh', 'crossbuild/package-lib.sh', 'versions.env') }}
 
       - name: Install build dependencies
         if: steps.runtime-cache.outputs.cache-hit != 'true'
@@ -217,7 +158,19 @@ jobs:
       - name: Build and run static JavaScript runtime
         env:
           JS_CACHE_HIT: ${{ steps.runtime-cache.outputs.cache-hit }}
-        run: bash .github/scripts/build-js-runtime.sh "$TARGET" "$RUNTIME"
+        run: |
+          args=("$RUNTIME" --target "$TARGET" --work-dir js-work -j "$JS_JOBS")
+          if [[ $JS_CACHE_HIT == true ]]; then args+=(--reuse); fi
+          if [[ -n ${TOOLCHAIN_DIR:-} ]]; then args+=(--toolchain "$TOOLCHAIN_DIR"); fi
+          ./crossbuild/build-js.sh "${args[@]}"
+
+      # 回退构建不写入缓存，仓库工具链恢复后重新构建。
+      - name: Cache verified runtime
+        if: steps.runtime-cache.outputs.cache-hit != 'true' && env.TOOLCHAIN_SOURCE != 'Ubuntu'
+        uses: actions/cache/save@v5
+        with:
+          path: js-work/stage
+          key: ${{ steps.runtime-cache.outputs.cache-primary-key }}
 
       - uses: actions/upload-artifact@v7
         with:
@@ -228,7 +181,7 @@ jobs:
 
   build-benchmarks:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
@@ -241,17 +194,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool cmake perl jq
       - run: bash .github/scripts/prepare-toolchain.sh "$TARGET"
-      - name: 静态编译并逐包归档
+      - name: Build and package benchmarks
         run: |
-          mapfile -t packages < crossbuild/benchmarks.txt
-          for pkg in "${packages[@]}"; do
-            work="$RUNNER_TEMP/build/$pkg"
-            ./crossbuild/build.py "$pkg" --static --strip --target "$TARGET" \
-              --toolchain "./cross-$TARGET" --work-dir "$work" -j "$(nproc)"
-            bash .github/scripts/package-benchmark.sh "$pkg" "$TARGET" "$work" dist
-          done
-      - name: 按目标架构汇集测试包
-        run: bash .github/scripts/bundle-benchmarks.sh "$TARGET" dist bundles
+          ./crossbuild/build-benchmarks.sh --target "$TARGET" ${TOOLCHAIN_DIR:+--toolchain "$TOOLCHAIN_DIR"} \
+            --work-dir "$RUNNER_TEMP/build" --output-dir bundles
       - uses: actions/upload-artifact@v7
         with:
           path: bundles/benchmarks-${{ matrix.target }}.tar
@@ -261,7 +207,7 @@ jobs:
 
   release:
     needs: [build-programs, build-js, build-python, build-benchmarks]
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     permissions:
       contents: write
@@ -296,15 +242,7 @@ jobs:
       - name: Package JavaScript runtimes by target
         run: |
           for target in {riscv64,aarch64,x86_64,loongarch64}-linux-gnu; do
-            root="js-$target"
-            mkdir -p "$root"
-            runtimes=(node jsc)
-            if [[ "$target" != loongarch64-linux-gnu ]]; then runtimes+=(v8); fi
-            for runtime in "${runtimes[@]}"; do
-              tar -xzf "parts/part-$runtime-$target.tar.gz" -C "$root"
-              jq -er '.packages[0] | "\(.package) \(.version)"' "$root/manifests/$runtime.json"
-            done > "$root/VERSIONS.txt"
-            tar -czf "release/$root.tar.gz" "$root"
+            ./crossbuild/build-js.sh bundle --target "$target" --work-dir parts --output-dir release
           done
 
       - name: Prepare release files
@@ -322,7 +260,7 @@ jobs:
               tar -xOzf "$package.tar.gz" "$package/manifests/toolchain.txt"
               for runtime in python python-dynamic; do
                 echo "[$runtime-$target]"
-                tar -xOzf "$runtime-$target.tar.gz" "$runtime-$target/VERSIONS.txt"
+                tar -xOzf "$runtime-$target.tar.gz" "$runtime-$target/VERSIONS.txt" "$runtime-$target/manifests/toolchain.txt"
               done
             done
             for arch in x86_64 aarch64 riscv64; do
@@ -338,13 +276,10 @@ jobs:
             done
           } > VERSIONS.txt
 
-      - name: Create or update Programs release
-        id: publish
-        uses: softprops/action-gh-release@v3
+      - name: Publish programs
+        uses: ./.github/actions/rolling-release
         with:
           tag_name: latest-programs
-          target_commitish: ${{ github.sha }}
-          make_latest: 'false'
           name: "Cross-built Programs & Libraries"
           body: |
             ## 交叉编译的程序与库
@@ -365,7 +300,7 @@ jobs:
             - 数据库工具及静态库：`sqlite3`
             - 静态库及头文件：`zlib`、`zlib-ng`、`snappy`
 
-            手动运行与自动构建均发布完整默认集。各架构使用的 `latest-toolchain` 版本见 `VERSIONS.txt`。
+            手动运行与自动构建均发布完整默认集。各架构使用的工具链来源和版本见 `VERSIONS.txt`。
 
             ### 产物说明
             | 文件 | 说明 |
@@ -407,12 +342,3 @@ jobs:
 
             ### 支持架构
             riscv64, aarch64, i686, x86_64, loongarch64
-
-      - name: Publish and verify Programs assets
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: latest-programs
-          RELEASE_ID: ${{ steps.publish.outputs.id }}
-        run: |
-          bash .github/scripts/publish-programs.sh
-          bash .github/actions/rolling-release/finalize.sh

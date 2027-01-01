@@ -25,6 +25,8 @@ TOOLCHAIN_DIR=""
 WORK_DIR=$(pwd)
 QEMU_DIR="${QEMU_DIR:-}"
 RUN_MODE="static"   # none | static | all
+CHECK_HOST_STATIC=false
+CHECK_CMAKE=false
 STRICT=false
 LANGUAGE_LIST="c,c++,fortran"
 
@@ -40,6 +42,8 @@ usage() {
   --qemu-dir DIR       qemu-user 二进制目录 (默认读取 QEMU_DIR 环境变量，其次 PATH)
   --run-mode MODE      运行模式: none(仅编译) | static(运行静态产物,默认) | all(静态+动态)
   --languages LIST     要测试的语言 (逗号分隔: c,c++,fortran，默认全部；cxx 为 c++ 别名)
+  --check-host-static  要求宿主端 GCC、编译后端和 binutils 完整且静态链接
+  --check-cmake        用随附的 toolchain.cmake 构建 C/C++ 静态库
   --strict             选定语言编译器或需要运行的 QEMU 缺失时判定失败
   -h,--help            显示帮助
 
@@ -65,6 +69,8 @@ while [[ $# -gt 0 ]]; do
         --qemu-dir)      require_option_value "$@"; QEMU_DIR="$2"; shift 2;;
         --run-mode)      require_option_value "$@"; RUN_MODE="$2"; shift 2;;
         --languages)     require_option_value "$@"; LANGUAGE_LIST="$2"; shift 2;;
+        --check-host-static) CHECK_HOST_STATIC=true; shift;;
+        --check-cmake)       CHECK_CMAKE=true; shift;;
         --strict)        STRICT=true; shift;;
         -h|--help)       usage;;
         *)               error "未知选项: $1"; usage;;
@@ -318,6 +324,34 @@ for lang in "${REQUESTED_LANGS[@]}"; do
         ((++MISSING))
     fi
 done
+
+if [[ $CHECK_HOST_STATIC == true ]]; then
+    step "校验宿主工具静态链接"
+    prefix="$TOOLCHAIN_DIR/bin/$TARGET-"
+    [[ -x ${prefix}gcc ]] || error "工具链驱动缺失: ${prefix}gcc"
+    backend=$("${prefix}gcc" -print-prog-name=cc1)
+    [[ $backend == */cc1 ]] || error "未找到 GCC 的 cc1"
+    libexec=${backend%/*}
+    required=("${prefix}"{as,ld,ar,objdump,gcc,g++} "$libexec/"{cc1,cc1plus,lto1,collect2})
+    if [[ ",$LANGUAGE_LIST," == *,fortran,* ]]; then
+        required+=("${prefix}gfortran" "$libexec/f951")
+    fi
+    verify_static_binaries --require "${required[@]}"
+    record PASS "宿主工具静态链接"
+fi
+
+if [[ $CHECK_CMAKE == true ]]; then
+    step "验证 toolchain.cmake"
+    [[ -f $TOOLCHAIN_DIR/toolchain.cmake ]] || error "缺少 $TOOLCHAIN_DIR/toolchain.cmake"
+    cat > "$TESTDIR/CMakeLists.txt" <<'EOF'
+cmake_minimum_required(VERSION 3.16)
+project(smoke LANGUAGES C CXX)
+add_library(smoke STATIC hello.c hello.cpp)
+EOF
+    cmake -S "$TESTDIR" -B "$TESTDIR/build" -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN_DIR/toolchain.cmake"
+    cmake --build "$TESTDIR/build"
+    record PASS "CMake 静态库"
+fi
 
 step "=== 开始工具链测试: $TARGET ==="
 for lang in "${LANGS[@]}"; do
