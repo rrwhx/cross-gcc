@@ -2,17 +2,16 @@
 
 ## 原生测试
 
-从 [latest-programs](https://github.com/rrwhx/cross-gcc/releases/tag/latest-programs) 下载对应架构的 `benchmarks-<target>.tar`。外层只打包，内层保留每个项目的 .tar.gz。以 RISC-V 为例：
+从 [latest-programs](https://github.com/rrwhx/cross-gcc/releases/tag/latest-programs) 下载 `benchmarks-<target>.tar.gz`，解压一次即可运行。以 RISC-V 为例：
 
 ```sh
-tar xf benchmarks-riscv64-linux-gnu.tar
-cd benchmarks-riscv64-linux-gnu
+tar xf benchmarks-riscv64-linux-gnu.tar.gz
+cd programs-riscv64-linux-gnu/benchmarks/multiload
 sha256sum -c SHA256SUMS.txt
-tar xzf multiload-riscv64-linux-gnu.tar.gz
-./multiload-riscv64-linux-gnu/run.sh
+./run.sh
 ```
 
-单包解压后可直接使用 `usr/bin/`。自定义参数替换默认示例。
+只需某个项目时，`./download-releases.py -p multiload -a rv64` 会缓存并校验整个合集，再生成 `multiload-riscv64-linux-gnu.tar.gz`。解压单项得到同样的 `programs-riscv64-linux-gnu/benchmarks/multiload/`。每个项目保留自己的 `usr/bin/`、`run.sh`、`VERSIONS.txt` 和文件校验清单。自定义参数替换默认示例。
 
 | 包 | 示例或说明 |
 |---|---|
@@ -42,14 +41,14 @@ OpenBLAS 基准使用单线程和明确指定的基础 CPU 内核。ISA-L 的向
 
 ## 脚本测试
 
-所有架构共用 `benchmarks-scripts.tar.gz`。在目标机上解压脚本包与所需的运行时，把对应的 `usr/bin` 加入 PATH。可以单独使用 Python 或 JS。无需联网安装 npm 或 pip 依赖。
+所有架构共用 `benchmarks-scripts.tar.gz`。在目标机上解压脚本包与所需的运行时，把 `programs-<target>/usr/bin` 加入 PATH。可以单独使用 Python 或 JS。无需联网安装 npm 或 pip 依赖。
 
 ```sh
 target=x86_64-linux-gnu
 tar -xf benchmarks-scripts.tar.gz
 tar -xf "js-$target.tar.gz"
 tar -xf "python-$target.tar.gz"
-export PATH="$PWD/js-$target/usr/bin:$PWD/python-$target/usr/bin:$PATH"
+export PATH="$PWD/programs-$target/usr/bin:$PATH"
 cd benchmarks-scripts
 ./run.sh --help
 ./run.sh octane node

@@ -36,7 +36,8 @@ args=(--target "$target" --toolchain "./cross-$target")
 # 同一次构建分别打包工具和开发库
 ./crossbuild/build-programs.sh "${args[@]}"
 tar -xf "tools-$target.tar.gz"
-./test/test-programs.sh --target "$target" --install-dir "tools-$target"
+tar -xf "libs-$target.tar.gz"
+./test/test-programs.sh --target "$target" --install-dir "programs-$target"
 ./test/test-crossbuild.sh "${args[@]}"
 
 # 独立 Python 包以及每项单独编译的测试合集
@@ -53,6 +54,8 @@ tar -xf "tools-$target.tar.gz"
 ./crossbuild/build-js.sh v8 --target "$target"
 ./crossbuild/build-js.sh bundle --target "$target"
 ```
+
+目标架构包共用 `programs-<target>/` 顶层目录，解压到同一位置即可合并。`usr/` 保留原有安装路径，`manifests/<包名>/` 和 `licenses/<包名>/` 隔离各自的元数据。`benchmarks-<target>.tar.gz` 中每个项目位于 `benchmarks/<项目>/`。`benchmarks-scripts.tar.gz` 独立解压。请勿混用不同发布批次，Python 两版只选其一。
 
 `build-programs.sh` 将同一次 `--release --static --strip` 构建得到的头文件和静态库移入 `libs`，其余工具和运行文件归入 `tools`。发布前实链 tree-sitter 与 zlib。需要自行安排安装目录时可直接调用 `build.py --release`。
 
@@ -111,7 +114,7 @@ JavaScript 跨架构执行时默认下载本仓库的静态 QEMU，也可用 `--
 
 ## Python 运行时
 
-五个 Linux 目标都提供两种独立的运行包。构建时用包名选择配方，两个版本分别安装到不同目录。
+五个 Linux 目标都提供两种独立的运行包。解压后两种版本都使用 `programs-<target>/usr/bin/python3`，需要共存时请分别解压到不同的父目录。
 
 | 配方 | 发布包 | 适用场景 |
 |---|---|---|

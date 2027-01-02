@@ -545,7 +545,7 @@ Python 构建清单会保留每个请求的成功或失败结果，包括源码�
 四条 GitHub Actions 工作流统一使用 Ubuntu 26.04。工具链测试使用系统 QEMU User 运行各架构的静态程序，包括 LoongArch。
 
 - **`build.yml`** 构建 GCC 交叉编译工具链 `cross-<target>.tar.xz`，经 `test-toolchain.sh` 冒烟测试后发布到 `latest-toolchain`。32 位 x86 使用 `cross-i686-linux-gnu.tar.xz`，静态测试程序由 `qemu-i386` 运行。
-- **`build-programs.yml`** 在 `latest-programs` 发布工具、开发库、运行时和测试。原 `programs-<target>.tar.gz` 拆分为 `tools-<target>.tar.gz` 和 `libs-<target>.tar.gz`。
+- **`build-programs.yml`** 在 `latest-programs` 发布工具、开发库、运行时和测试。同一目标的架构包共用 `programs-<target>/`，可按需组合。
 - **`build-kernel-boot-bundles.yml`** 在 Ubuntu 26.04 上构建并测试内核发布包。每个架构的两种内核共用 Linux 源码、BusyBox、CoreMark 和 initramfs。
 - **`build-qemu.yml`** 在 Ubuntu 26.04 容器中构建静态 QEMU，将 User、System 和 Utils 合并为一个压缩包发布到 `latest-qemu`。
 
@@ -590,7 +590,7 @@ CI 跳过 SHA256 一致的附件，逐个上传有变化的包，再上传 `VERS
 ./download-releases.py -a riscv64 -o ~/archives
 ```
 
-同类筛选可重复或用逗号分隔，不同筛选条件同时生效。`--file` 选择外层附件，`--package` 也能选择[合集内的测试项目](crossbuild/BENCHMARKS.md)，两者互斥。选择单个项目仍需下载该架构的整个合集，脚本会复用已校验的文件并取出对应的 `.tar.gz`。遇到 GitHub API 限流时自动改读发布的 `SHA256SUMS.txt`。
+同类筛选可重复或用逗号分隔，不同筛选条件同时生效。`--file` 选择外层附件，`--package` 也能选择[合集内的测试项目](crossbuild/BENCHMARKS.md)，两者互斥。选择单个项目仍需下载该架构的整个合集，脚本会复用已校验的合集，并按相同的目录结构生成单项 `.tar.gz`。遇到 GitHub API 限流时自动改读发布的 `SHA256SUMS.txt`。
 
 #### 静态 QEMU
 
@@ -645,27 +645,36 @@ qemu-img info disk.qcow2
 
 [latest-programs](https://github.com/rrwhx/cross-gcc/releases/tag/latest-programs) 使用 Linux 目标三元组，如 `riscv64-linux-gnu`。工具、开发库和两种 Python 均覆盖 x86_64、aarch64、riscv64、i686 和 loongarch64。
 
+同一目标的包可单独使用，也可在同一空目录逐个执行 `tar xf`，自动合并到 `programs-<target>/`。**同一目录只能选择一种 Python**，静态版和动态版会写入相同的解释器和标准库路径。升级或切换版本时请使用新目录，避免旧文件残留。架构无关的 `benchmarks-scripts.tar.gz` 保留独立目录。
+
 | 用途 | 附件 | 包含内容 |
 |---|---|---|
 | 直接运行 | `tools-<target>.tar.gz` | `usr/bin` 和运行数据，包括 strace、fio、mbw、memtester、stress-ng、CoreMark、iperf3、SQLite 和压缩工具 |
 | 编译链接 | `libs-<target>.tar.gz` | `usr/include`、`usr/lib` 以及开发元数据，包括 tree-sitter、OpenSSL、SQLite、zlib、zlib-ng、Brotli、LZ4、Snappy、XZ、Zstd 等 |
 | Python | `python-<target>.tar.gz`、`python-dynamic-<target>.tar.gz` | 静态或自带 glibc 的动态解释器，均带开发头文件。需要原生扩展时选动态版 |
 | JavaScript | `js-<target>.tar.gz` | Node、JSC 和 d8。LoongArch 不含 d8，i686 不发布 JS。保留 d8 相邻的快照和 ICU 数据 |
-| 原生测试 | `benchmarks-<target>.tar` | x86_64、aarch64、riscv64 的独立静态测试包，按项目解压运行 |
+| 原生测试 | `benchmarks-<target>.tar.gz` | x86_64、aarch64、riscv64 的静态测试，解压一次后运行 `benchmarks/<项目>/run.sh` |
 | 脚本测试 | `benchmarks-scripts.tar.gz` | 各架构共用，包含 Octane、Node.js Benchmark、JetStream 3 子项、pybench 和 PyPerformance 子项 |
 
-`tools` 和 `libs` 共用同一次构建的 `manifests/<target>.json` 与 `manifests/toolchain.txt`。使用开发库时指定 `-I<解压目录>/usr/include -L<解压目录>/usr/lib`。CoreMark 在工具包保留五架构覆盖，原生测试另附独立入口。
+各包的清单、版本信息和许可证分别保存在 `manifests/<包名>/` 和 `licenses/<包名>/`。原生测试另在各自的项目目录中保留说明、许可和校验清单。`tools` 与 `libs` 来自同一次构建，使用开发库时可指定 `-I<解压目录>/usr/include -L<解压目录>/usr/lib`。
+
+以下示例在 RISC-V 目标机运行。可以省略不需要的包。
 
 ```bash
-./download-releases.py -p js,octane -a rv64
+./download-releases.py -r latest-programs -a rv64 -p tools,libs,js,python,benchmarks,octane
 cd downloads/releases/latest-programs
-tar -xf js-riscv64-linux-gnu.tar.gz
-tar -xf benchmarks-scripts.tar.gz
-export PATH="$PWD/js-riscv64-linux-gnu/usr/bin:$PATH"
+target=riscv64-linux-gnu
+for pkg in tools libs js python benchmarks; do
+    tar xf "$pkg-$target.tar.gz"
+done
+tar xf benchmarks-scripts.tar.gz
+export PATH="$PWD/programs-$target/usr/bin:$PATH"
+python3 -I "programs-$target/check.py"
+"./programs-$target/benchmarks/lmbench/run.sh"
 ./benchmarks-scripts/run.sh octane node
 ```
 
-上例在目标机执行。脚本与原生测试用法见 [BENCHMARKS.md](crossbuild/BENCHMARKS.md)。Python 解压后运行 `usr/bin/python3 -I check.py` 自检，`usr/bin/python3 -m venv .venv` 可离线创建带 pip 的虚拟环境。
+脚本与原生测试用法见 [BENCHMARKS.md](crossbuild/BENCHMARKS.md)。运行 `python3 -m venv .venv` 可离线创建带 pip 的虚拟环境。
 
 - `7zip`（`7zz`）和 `lzbench` 随独立测试合集发布。
 - `bzip2`、`strace`、`stress-ng`、`memtester` 和 `iperf3` 仅支持 `--static`。`strace` 只解码目标原生 ABI。

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """下载本仓库当前滚动发布的附件。"""
 import argparse
+from contextlib import ExitStack
 import fnmatch
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -37,7 +38,7 @@ RELEASES = {
         "python": files("python-{}-linux-gnu.tar.gz"),
         "python-dynamic": files("python-dynamic-{}-linux-gnu.tar.gz"),
         "js": files("js-{}-linux-gnu.tar.gz", (*COMMON, "loongarch64")),
-        "benchmarks": files("benchmarks-{}-linux-gnu.tar", COMMON),
+        "benchmarks": files("benchmarks-{}-linux-gnu.tar.gz", COMMON),
         "benchmarks-scripts": {"benchmarks-scripts.tar.gz": None},
     },
     "latest-toolchain": {
@@ -72,9 +73,9 @@ def catalog(projects):
                             break_on_hyphens=False)
     else:
         yield "  未找到 crossbuild/benchmarks.txt。请保留该清单以便按项目选择。"
-    yield "  -p benchmarks 下载整个 .tar。选择单项需保留 crossbuild/benchmarks.txt。"
-    yield "  例如 -p multiload -a rv64 先缓存 benchmarks-riscv64-linux-gnu.tar，"
-    yield "  再取出并校验 multiload-riscv64-linux-gnu.tar.gz，不展开可执行文件。"
+    yield "  -p benchmarks 下载整个 .tar.gz。选择单项需保留 crossbuild/benchmarks.txt。"
+    yield "  例如 -p multiload -a rv64 先缓存 benchmarks-riscv64-linux-gnu.tar.gz，"
+    yield "  再生成 multiload-riscv64-linux-gnu.tar.gz，保留 programs-<target>/benchmarks/multiload/。"
     yield "  一次选择多个测试项目时，每个架构的合集只下载一次。"
     yield ""
     yield "附件文件名（--file，按仓库发布规则列出，线上实际清单请用 --list）"
@@ -119,7 +120,7 @@ def arguments(projects):
 
 保存与校验
   写入 <输出目录>/<Release 标签>/。按文件大小和 GitHub SHA256 复用已有文件。
-  GitHub 未提供摘要时会提示并只校验大小。合集内的包另按内层 SHA256 校验。
+  GitHub 未提供摘要时会提示并只校验大小。原生测试单项另按项目内的 SHA256SUMS.txt 校验。
   API 限流时改读各组公开的 SHA256SUMS.txt，此时只列清单中的文件，大小可能未知。
   暂未发布的组会跳过。
   校验通过后原子替换，失败保留旧文件，继续下载其他附件。
@@ -259,12 +260,16 @@ def select(items, args):
                 yield tag, asset, members
 
 
-def sha256(path):
+def stream_sha256(stream):
     h = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            h.update(block)
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        h.update(block)
     return h.hexdigest()
+
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return stream_sha256(stream)
 
 
 def save(path, size, digest, force, write):
@@ -287,6 +292,63 @@ def save(path, size, digest, force, write):
         os.replace(part, path)
 
 
+def verify_project(path, prefix):
+    """对重新生成的单项包核对普通文件清单和运行入口。"""
+    actual = {}
+    expected = None
+    with tarfile.open(path, "r|gz") as archive:
+        for item in archive:
+            if not item.isfile():
+                continue
+            name = item.name.removeprefix(prefix + "/")
+            with archive.extractfile(item) as src:
+                if name == "SHA256SUMS.txt":
+                    expected = checksums(src.read())
+                else:
+                    actual["./" + name] = stream_sha256(src)
+    if "./run.sh" not in actual or expected != actual:
+        raise ValueError(f"{prefix} 文件缺失或 SHA256 不符")
+
+
+def split_benchmarks(path, members, force):
+    # 用一次顺序读取分发所有选中的项目，保留与整包相同的路径和执行权限。
+    target = path.name.removeprefix("benchmarks-").removesuffix(".tar.gz")
+    base = f"programs-{target}/benchmarks/"
+    selected = {name.removesuffix(f"-{target}.tar.gz"): name for name in members}
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        with ExitStack() as stack:
+            outputs = {}
+            for project, name in selected.items():
+                # 固定 gzip 头，重复选择相同项目时可逐字节复用。
+                gz = stack.enter_context(gzip.GzipFile(str(Path(tmp) / name), "wb", mtime=0))
+                outputs[project] = stack.enter_context(tarfile.open(fileobj=gz, mode="w|"))
+            with tarfile.open(path, "r|gz") as archive:
+                for item in archive:
+                    if not item.name.startswith(base):
+                        continue
+                    project = item.name[len(base):].partition("/")[0]
+                    if project not in outputs:
+                        continue
+                    if ".." in Path(item.name).parts or not (item.isfile() or item.isdir() or item.issym()):
+                        raise ValueError(f"无效的测试文件: {item.name}")
+                    if item.issym() and (item.linkname.startswith("/") or ".." in Path(item.linkname).parts):
+                        raise ValueError(f"无效的测试链接: {item.name}")
+                    if item.isfile():
+                        with archive.extractfile(item) as src:
+                            outputs[project].addfile(item, src)
+                    else:
+                        outputs[project].addfile(item)
+        for project, name in selected.items():
+            part = Path(tmp) / name
+            verify_project(part, base + project)
+            dest = path.parent / name
+            if not force and dest.is_file() and sha256(dest) == sha256(part):
+                print("[已校验]", dest)
+                continue
+            os.replace(part, dest)
+            print("[写入]", dest)
+
+
 def download(tag, asset, members, args):
     if any(s in ("", ".", "..") or "/" in s or "\\" in s for s in (tag, asset["name"], *members)):
         raise ValueError("标签或文件名不是单层路径")
@@ -303,22 +365,7 @@ def download(tag, asset, members, args):
 
     save(path, asset["size"], digest, args.force, fetch)
     if members:
-        with tarfile.open(path, "r:") as archive:
-            manifest = archive.getmember(path.stem + "/SHA256SUMS.txt")
-            if not manifest.isfile():
-                raise ValueError("合集内的 SHA256SUMS.txt 不是普通文件")
-            with archive.extractfile(manifest) as stream:
-                hashes = checksums(stream.read())
-            for name in members:
-                item = archive.getmember(path.stem + "/" + name)
-                if not item.isfile():
-                    raise ValueError(f"无效包 {name}")
-
-                def extract(tmp):
-                    with archive.extractfile(item) as src, tmp.open("wb") as dst:
-                        shutil.copyfileobj(src, dst)
-
-                save(folder / name, item.size, hashes[name], args.force, extract)
+        split_benchmarks(path, members, args.force)
 
 
 def size_text(size):
@@ -376,7 +423,7 @@ def main():
             continue
         try:
             download(tag, asset, members, args)
-        except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as exc:
+        except (OSError, EOFError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as exc:
             print(f"[失败] {tag}/{asset['name']} {exc}", file=sys.stderr)
             failed += 1
     return int(bool(failed))

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# 逐个构建 benchmarks.txt 中的项目，保留各自的工作目录和独立归档。
+# 逐个构建并安装到 benchmarks/<项目>/，整套归档只需解压一次。
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/package-lib.sh"
 package_init benchmarks "$@"
 
 package_benchmark() (
-    local name="$pkg-$target" manifest="$pkgwork/logs-$target/build-manifest.json"
-    root="$stage/$name"
+    local manifest="$pkgwork/logs-$target/build-manifest.json"
+    root="$dest/benchmarks/$pkg"
     mkdir -p "$root/usr"
     jq -e --arg p "$pkg" --arg t "$target" '
         .packages[-1] | .success and .package==$p and .target==$t and
@@ -55,11 +55,13 @@ package_benchmark() (
             fftw-bench|glibc-bench|isa-l-bench|openblas-bench|openssl-speed|7zip)
                 timeout 120 "$root/run.sh" > "$pkgwork/smoke.log" 2>&1 || {
                     tail -n 15 "$pkgwork/smoke.log" >&2
-                    error "$name 运行测试失败"
+                    error "$pkg-$target 运行测试失败"
                 } ;;
         esac
     fi
-    tar -czf "$dest/$name.tar.gz" -C "$stage" "$name"
+    # 校验路径相对于项目目录，下载单项后仍可直接核对。
+    (cd "$root" && find . -type f ! -path ./SHA256SUMS.txt -print0 |
+        LC_ALL=C sort -z | xargs -0 sha256sum -- > SHA256SUMS.txt)
     cat "$root/VERSIONS.txt" >> "$dest/VERSIONS.txt"
 )
 
@@ -73,7 +75,4 @@ for pkg in "${packages[@]}"; do
     "$repo/crossbuild/build.py" "$pkg" "${args[@]}" --static --work-dir "$pkgwork"
     package_benchmark
 done
-"$repo/release-checksums.sh" generate "$dest"
-tar -cf "$stage/$bundle.tar" -C "$stage" "$bundle"
-mv -f "$stage/$bundle.tar" "$out/"
-ok "已生成 $out/$bundle.tar"
+publish_package "$bundle"

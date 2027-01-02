@@ -15,7 +15,8 @@ usage() {
   --run              跨架构也运行压缩工具和 mbw，使用 QEMU User
   --qemu-dir DIR     QEMU User 所在目录（默认使用 QEMU_DIR 或 PATH）
   -h, --help         显示帮助
-默认检查所有架构的静态 ELF，仅在本机架构上执行程序。
+检查工具和合并安装树的 ELF。动态 Python 的私有运行库允许动态链接。
+默认仅在本机架构上执行程序。
 EOF
 }
 while (( $# )); do
@@ -47,8 +48,13 @@ sys.path.insert(0, modules)
 from toolchain import inspect_elf
 
 reader = shutil.which(target + "-readelf") or "readelf"
+root = Path(root)
+runtime = root / "usr/lib/python-runtime"
+dynamic = (root / "manifests/python-dynamic" / f"{target}.json").is_file()
+if dynamic and (root / "manifests/python" / f"{target}.json").is_file():
+    sys.exit("同一目录中存在两种 Python，请分别解压到不同的空目录")
 count = 0
-for path in Path(root).rglob("*"):
+for path in root.rglob("*"):
     if not path.is_file() or path.is_symlink():
         continue
     with path.open("rb") as f:
@@ -56,11 +62,12 @@ for path in Path(root).rglob("*"):
             continue
     desc = subprocess.check_output(["file", "-b", path], text=True, env=dict(os.environ, LC_ALL="C"))
     if "executable" in desc:
-        inspect_elf(path, target, True, reader=reader)
+        # 启动器 usr/bin/python3 仍须静态链接，私有解释器也要检查架构。
+        inspect_elf(path, target, not (dynamic and path.parent == runtime), reader=reader)
         count += 1
 if not count:
     sys.exit("未找到 ELF 可执行文件")
-print(f"已检查 {count} 个 {target} 静态 ELF 程序")
+print(f"已检查 {count} 个 {target} ELF 程序的架构和链接方式")
 PYTHON
 
 runner=()

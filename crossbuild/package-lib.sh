@@ -78,10 +78,23 @@ package_init() {
     trap 'assert_safe_to_delete "$stage" && rm -rf -- "$stage"' EXIT
 }
 
-# 交付目录与编译目录分离，完成所有测试后再原子替换同名包。
+# 外部文件名保留包名，内部按目标合并。清单和许可证按包隔离，避免解压顺序影响结果。
 publish_package() {
-    local name=$1
-    tar -czf "$stage/$name.tar.gz" -C "$stage" "$name"
+    local name=$1 kind=${1%-$target} top="programs-$target" section
+    local src="$stage/$name" dest="$stage/$kind/$top"
+    mkdir -p "$dest"
+    for section in manifests licenses; do
+        if [[ -d $src/$section ]]; then
+            mkdir -p "$dest/$section"
+            mv "$src/$section" "$dest/$section/$kind"
+        fi
+    done
+    if [[ -f $src/VERSIONS.txt ]]; then
+        mkdir -p "$dest/manifests/$kind"
+        mv "$src/VERSIONS.txt" "$dest/manifests/$kind/"
+    fi
+    mv "$src/"* "$dest/"
+    tar -czf "$stage/$name.tar.gz" -C "$stage/$kind" "$top"
     mv -f "$stage/$name.tar.gz" "$out/"
     ok "已生成 $out/$name.tar.gz"
 }
