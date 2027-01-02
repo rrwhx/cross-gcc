@@ -18,6 +18,8 @@ sha256sum -c SHA256SUMS.txt
 | multichase | `./run.sh -m 4m -s 64 -n 2` 指针追踪 |
 | multiload | `./run.sh -t 2 -m 32m -n 2 -l memcpy-libc` 内存带宽 |
 | lmbench | `./run.sh lat_mem_rd 64 64 4096`，仅收录本地测试，去掉 RPC 声明 |
+| unixbench | 默认用单进程跑一次 `pipe`。`./run.sh index` 按上游默认设置运行全部 12 项系统指数，`./run.sh -c 1 -i 1 -b index` 缩短为单进程单次采样 |
+| redis | 默认在临时实例上分别执行 1 万次 SET 和 GET，32 个连接。自定义示例为 `./run.sh -q -n 50000 -c 16 -t ping,set,get` |
 | sysbench | 经典 0.4.12，默认 memory。线程测试用 `./run.sh --test=threads --num-threads=2 --max-requests=100 run` |
 | circustent | pthread 原子操作，`./run.sh -l` 查看测试 |
 | spinlock、core-to-core | 自旋锁和核间延迟，遍历 CPU，可能很慢。建议在真机运行 |
@@ -32,6 +34,10 @@ sha256sum -c SHA256SUMS.txt
 | openssl-speed | `./run.sh -seconds 1 -bytes 1024 -evp sha256`，参数传给 `openssl speed` |
 | isa-l-bench | `./run.sh erasure_code_perf -k 4 -p 2 -e 1 -s 64K`，也可执行 `./run.sh crc32_ieee_perf` |
 | glibc-bench | 默认 `bench-strlen`，可用 `./run.sh bench-memcpy > memcpy.json` 记录上游输出 |
+
+[UnixBench](https://github.com/kdlucas/byte-unixbench) 包含非图形套件、输入文件和上游 Perl 计分脚本。请在可写目录解压，运行需要 Perl、`/bin/sh` 和常用系统命令（如 `sort`、`od`、`grep`、`tee`）。额外的 `C`、`dc` 测试分别需要 GCC、dc。成绩保存在 `usr/libexec/unixbench/results/`，可通过 `UB_RESULTDIR` 指定其他目录。没有 Perl 时可单独运行 `usr/libexec/unixbench/bin/dhry2reg 2` 等静态程序。
+
+[Redis](https://redis.io/) 使用 libc 分配器。`run.sh` 通过独立的 Unix 套接字连接临时服务，关闭 TCP 和持久化，测试结束后清理。连接已有服务请直接使用 `usr/bin/redis-benchmark`。`usr/bin/redis-server` 和 `usr/bin/redis-cli` 也可独立使用。
 
 [glibc benchtests](https://github.com/bminor/glibc/tree/master/benchtests) 包含 `bench-memcpy`、`bench-memcpy-random`、`bench-memmove`、`bench-memset`、`bench-memcmp`、`bench-strlen`、`bench-strcmp` 和 `bench-strchr`。数据、长度和对齐由上游定义。测量对象为打包时静态链接的 glibc。比较时保留 `timing_type`、实现名和输入参数，按同一单位比较，避免混用周期与纳秒。
 

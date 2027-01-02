@@ -16,8 +16,10 @@ multiload
 npb
 openblas-bench
 openssl-speed
+redis
 simdjson
 sonic-cpp
 spinlock
 sysbench
+unixbench
 whetstone

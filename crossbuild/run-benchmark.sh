@@ -23,6 +23,7 @@ case "$name" in
     dhrystone)  [ "$#" -gt 0 ] || set -- 2 ;;
     multichase) [ "$#" -gt 0 ] || set -- -m 4m -s 64 -n 2 ;;
     multiload)  [ "$#" -gt 0 ] || set -- -m 4m -t 1 -n 1 -l memcpy-libc ;;
+    unixbench)  [ "$#" -gt 0 ] || set -- -c 1 -i 1 -b pipe ;;
     sysbench)   [ "$#" -gt 0 ] || set -- --test=memory --memory-total-size=16M run ;;
     circustent) [ "$#" -gt 0 ] || set -- -b RAND_ADD -m 1048576 -p 2 -i 1000 ;;
     git)        [ "$#" -gt 0 ] || set -- --version ;;

@@ -11,23 +11,35 @@ package_benchmark() (
     jq -e --arg p "$pkg" --arg t "$target" '
         .packages[-1] | .success and .package==$p and .target==$t and
         .link_type=="static" and (.outputs|length>0) and
-        ([.outputs[] | select(.path | contains("/usr/bin/"))] |
-         length>0 and all(.[]; .elf.dynamic==false))
+        (if $p=="unixbench" then
+             [.outputs[] | select(.elf and (.path | contains("/usr/libexec/unixbench/bin/")))] |
+             length==18 and all(.[]; .elf.dynamic==false)
+         else
+             [.outputs[] | select(.path | contains("/usr/bin/"))] |
+             length>0 and all(.[]; .elf.dynamic==false)
+         end)
     ' "$manifest" >/dev/null
     src=$(jq -r '.packages[-1].source_dir' "$manifest")
-    jq -r '.packages[] | [.package,.version,.target,.inputs.git_commit,.inputs.compiler,(.inputs.source_url // .inputs.git_url)] | @tsv' \
+    jq -r '.packages[] | [.package,.version,.target,.inputs.git_commit,.inputs.compiler,((.inputs.source_url | select(length>0)) // .inputs.git_url)] | @tsv' \
         "$manifest" > "$root/VERSIONS.txt"
     cp -R "$pkgwork/install/usr/bin" "$root/usr/"
     echo "$pkg" > "$root/NAME"
-    install -m755 "$repo/crossbuild/run-benchmark.sh" "$root/run.sh"
+    runner="$repo/crossbuild/run-benchmark.sh"
+    case "$pkg" in
+        unixbench) cp -R "$pkgwork/install/usr/libexec" "$root/usr/" ;;
+        redis)
+            runner="$repo/crossbuild/packages/redis/run.sh"
+            cp "$src/REDISCONTRIBUTIONS.txt" "$root/" ;;
+    esac
+    install -m755 "$runner" "$root/run.sh"
     cp "$repo/crossbuild/BENCHMARKS.md" "$root/README.md"
     shopt -s nullglob
     for f in "$src"/{LICENSE*,COPYING*,NOTICE*}; do cp -R "$f" "$root/"; done
     case "$pkg" in
-        dhrystone|whetstone|git|lmbench|sysbench)
+        dhrystone|whetstone|unixbench|git|lmbench|sysbench)
             git -C "$src" archive --format=tar.gz --prefix=source/ "$(jq -er '.packages[-1].inputs.git_commit' "$manifest")" > "$root/source.tar.gz"
             cp "$repo/crossbuild/packages/$pkg/package.py" "$root/" ;;
-        7zip|glibc-bench|fftw-bench)
+        7zip|glibc-bench|fftw-bench|redis)
             # 优先复用下载归档。只保留了解压缓存时，仍可从原始源码树打包。
             if [[ $pkg == 7zip ]]; then
                 cp "$src/DOC/"{License,copying}.txt "$root/"
@@ -49,10 +61,14 @@ package_benchmark() (
         lzbench|simdjson|sonic-cpp)
             echo '{"id":42,"data":[true,false,null],"name":"crossbuild"}' > "$root/sample.json" ;;
     esac
-    # 对新增套件使用原生运行的短用例，交叉编译只验证 ELF。
+    # 原生运行短用例，交叉编译只验证 ELF。
     if [[ ${target%%-*} == "$(uname -m)" ]]; then
+        if [[ $pkg == unixbench ]]; then
+            # 避免把临时文件和成绩打包。
+            export UB_TMPDIR="$pkgwork/tmp" UB_RESULTDIR="$pkgwork/results"
+        fi
         case "$pkg" in
-            fftw-bench|glibc-bench|isa-l-bench|openblas-bench|openssl-speed|7zip)
+            fftw-bench|glibc-bench|isa-l-bench|openblas-bench|openssl-speed|7zip|redis|unixbench)
                 timeout 120 "$root/run.sh" > "$pkgwork/smoke.log" 2>&1 || {
                     tail -n 15 "$pkgwork/smoke.log" >&2
                     error "$pkg-$target 运行测试失败"
