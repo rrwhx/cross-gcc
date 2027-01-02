@@ -126,15 +126,31 @@ jobs:
       JS_JOBS: ${{ matrix.runtime == 'jsc' && '2' || '4' }}
     steps:
       - uses: actions/checkout@v5
+      # 仅缓存安装树。若更改静态编译参数、宿主镜像或安装树格式，递增 v1 并移除旧键迁移。
+      - name: Resolve runtime build inputs
+        id: stage
+        env:
+          INPUTS: ${{ hashFiles(format('crossbuild/packages/{0}/**', matrix.runtime), '!crossbuild/packages/*/*.md', 'crossbuild/build.py', 'crossbuild/artifacts.py', 'crossbuild/plan.py', 'crossbuild/sources.py', 'crossbuild/toolchain.py') }}
+        run: |
+          key="js-stage-v1-ubuntu26.04-$TARGET-$RUNTIME"
+          # V8 自带 Chromium 工具链，其余引擎只关心 GNU 工具链相关的预设版本。
+          if [[ $RUNTIME != v8 ]]; then
+            source ./versions.env
+            key+="-$GCC_VER-$BINUTILS_VER-$GLIBC_VER-$LINUX_VER"
+          fi
+          echo "key=$key-${INPUTS:?缺少运行时构建输入}" >> "$GITHUB_OUTPUT"
+
       - name: Reuse verified runtime
         id: runtime-cache
         uses: actions/cache/restore@v5
         with:
           path: js-work/stage
-          key: js-${{ matrix.target }}-${{ matrix.runtime }}-${{ hashFiles(format('crossbuild/packages/{0}/**', matrix.runtime), 'crossbuild/*.py', 'crossbuild/build-js.sh', 'crossbuild/package-lib.sh', 'versions.env') }}
+          key: ${{ steps.stage.outputs.key }}
+          # 迁移时只匹配含完整旧摘要的键，复核通过后再以新键保存。
+          restore-keys: js-${{ matrix.target }}-${{ matrix.runtime }}-${{ hashFiles(format('crossbuild/packages/{0}/**', matrix.runtime), 'crossbuild/*.py', 'crossbuild/build-js.sh', 'crossbuild/package-lib.sh', 'versions.env') }}
 
       - name: Install build dependencies
-        if: steps.runtime-cache.outputs.cache-hit != 'true'
+        if: steps.runtime-cache.outputs.cache-matched-key == ''
         run: |
           deps=(build-essential python3 ninja-build cmake pkg-config ruby gperf bison flex perl patch)
           if [[ "$RUNTIME" == v8 && "$TARGET" != x86_64-linux-gnu ]]; then
@@ -148,12 +164,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends "${deps[@]}"
 
       - name: Prepare cross toolchain
-        if: matrix.runtime != 'v8' && steps.runtime-cache.outputs.cache-hit != 'true'
+        if: matrix.runtime != 'v8' && steps.runtime-cache.outputs.cache-matched-key == ''
         run: bash .github/scripts/prepare-toolchain.sh "$TARGET"
 
       - name: Build and run static JavaScript runtime
         env:
-          JS_CACHE_HIT: ${{ steps.runtime-cache.outputs.cache-hit }}
+          JS_CACHE_HIT: ${{ steps.runtime-cache.outputs.cache-matched-key != '' }}
         run: |
           args=("$RUNTIME" --target "$TARGET" --work-dir js-work -j "$JS_JOBS")
           if [[ $JS_CACHE_HIT == true ]]; then args+=(--reuse); fi
