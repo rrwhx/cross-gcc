@@ -31,7 +31,7 @@ while (( $# )); do
 done
 [[ -n $target && -n $root && -d $root/usr/bin ]] || error "请指定 --target 和有效的 --install-dir"
 bin="$root/usr/bin"
-for tool in coremark fio mbw strace stress-ng memtester iperf3 lz4 zstd sqlite3 \
+for tool in coremark fio mbw strace stress-ng memtester iperf3 lz4 zstd sqlite3 nginx \
             gzip bzip2 xz libdeflate-gzip brotli pigz; do
     [[ -x $bin/$tool ]] || error "缺少 $tool"
 done
@@ -90,5 +90,6 @@ done
 "${runner[@]}" "$bin/unpigz" -c < "$input.libdeflate-gzip" | cmp - "$input"
 "${runner[@]}" "$bin/gzip" -dc < "$input.pigz" | cmp - "$input"
 
+"${runner[@]}" "$bin/nginx" -v
 "${runner[@]}" "$bin/mbw" -n 1 1
 ok "$target 程序测试通过"

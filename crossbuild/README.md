@@ -59,6 +59,8 @@ tar -xf "libs-$target.tar.gz"
 
 `build-programs.sh` 将同一次 `--release --static --strip` 构建得到的头文件和静态库移入 `libs`，其余工具和运行文件归入 `tools`。发布前实链 tree-sitter 与 zlib。需要自行安排安装目录时可直接调用 `build.py --release`。
 
+`tools` 提供静态 `usr/bin/nginx`，保留基本 HTTP 服务，不含 TLS、PCRE、rewrite、gzip、基本认证或默认站点配置。使用 `nginx -p "$PWD/" -c nginx.conf -t` 检查自己的配置。跨架构构建 Nginx（包括 `--release`）需要在 `PATH` 中提供对应的 QEMU User，例如 `qemu-riscv64` 或 `qemu-i386`。只构建其他程序时可用 `--release --skip nginx`。
+
 原生基准编译还需要 Autotools、GNU awk、Bison、Texinfo，以及 x86_64 的 NASM。glibc 基准使用独立构建目录，推荐先准备仓库的 glibc 工具链。脚本包不依赖目标编译器，版本、上游地址和 SHA256 随包保存在 `VERSIONS.txt`。详见 [测试入口](BENCHMARKS.md)。
 
 `test-programs.sh` 默认只在本机架构执行程序，跨架构时加 `--run` 使用 QEMU User。`test-crossbuild.sh` 会编译并运行 zlib 和 jemalloc 链接测试。两者与 Python 打包脚本可用 `--qemu-dir` 指定 QEMU User，否则从 `PATH` 查找。

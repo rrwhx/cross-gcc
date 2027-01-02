@@ -649,7 +649,7 @@ qemu-img info disk.qcow2
 
 | 用途 | 附件 | 包含内容 |
 |---|---|---|
-| 直接运行 | `tools-<target>.tar.gz` | `usr/bin` 和运行数据，包括 strace、fio、mbw、memtester、stress-ng、CoreMark、iperf3、SQLite 和压缩工具 |
+| 直接运行 | `tools-<target>.tar.gz` | `usr/bin` 和运行数据，包括 strace、fio、mbw、memtester、stress-ng、CoreMark、iperf3、SQLite、Nginx 和压缩工具 |
 | 编译链接 | `libs-<target>.tar.gz` | `usr/include`、`usr/lib` 以及开发元数据，包括 tree-sitter、OpenSSL、SQLite、zlib、zlib-ng、Brotli、LZ4、Snappy、XZ、Zstd 等 |
 | Python | `python-<target>.tar.gz`、`python-dynamic-<target>.tar.gz` | 静态或自带 glibc 的动态解释器，均带开发头文件。需要原生扩展时选动态版 |
 | JavaScript | `js-<target>.tar.gz` | Node、JSC 和 d8。LoongArch 不含 d8，i686 不发布 JS。保留 d8 相邻的快照和 ICU 数据 |

@@ -42,8 +42,10 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake python3 git curl file gzip bzip2 xz-utils perl jq
+          deps=(build-essential cmake python3 git curl file gzip bzip2 xz-utils perl jq)
+          # Nginx 的 configure 会运行目标架构的静态探测程序。
+          if [[ $TARGET != x86_64-linux-gnu ]]; then deps+=(qemu-user); fi
+          sudo apt-get install -y --no-install-recommends "${deps[@]}"
 
       - name: Test package configuration
         run: python3 -B crossbuild/test_build.py
@@ -352,7 +354,7 @@ jobs:
 
             | 类别 | 文件 | 内容 |
             |------|------|------|
-            | 命令行工具 | `tools-<target>.tar.gz` | 压缩工具、SQLite、strace、fio、iperf3、CoreMark、mbw、memtester、stress-ng |
+            | 命令行工具 | `tools-<target>.tar.gz` | 压缩工具、SQLite、Nginx（精简 HTTP 版）、strace、fio、iperf3、CoreMark、mbw、memtester、stress-ng |
             | 开发库 | `libs-<target>.tar.gz` | 静态库、头文件和开发元数据，包括 OpenSSL、tree-sitter、SQLite 和压缩库 |
             | 运行时 | `python-<target>.tar.gz` | 静态 CPython、标准库和开发头文件 |
             | 运行时 | `python-dynamic-<target>.tar.gz` | 支持原生扩展，自带 glibc 和加载器 |
