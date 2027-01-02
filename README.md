@@ -653,7 +653,7 @@ qemu-img info disk.qcow2
 | 编译链接 | `libs-<target>.tar.gz` | `usr/include`、`usr/lib` 以及开发元数据，包括 tree-sitter、OpenSSL、SQLite、zlib、zlib-ng、Brotli、LZ4、Snappy、XZ、Zstd 等 |
 | Python | `python-<target>.tar.gz`、`python-dynamic-<target>.tar.gz` | 静态或自带 glibc 的动态解释器，均带开发头文件。需要原生扩展时选动态版 |
 | JavaScript | `js-<target>.tar.gz` | Node、JSC 和 d8。LoongArch 不含 d8，i686 不发布 JS。保留 d8 相邻的快照和 ICU 数据 |
-| 原生测试 | `benchmarks-<target>.tar.gz` | x86_64、aarch64、riscv64 的静态测试，包括 Redis 和 UnixBench（套件需 Perl）。解压一次后运行 `benchmarks/<项目>/run.sh` |
+| 原生测试 | `benchmarks-<target>.tar.gz` | x86_64、aarch64、riscv64 的静态测试，包括 STREAM、SQLite、fio、Redis 和 UnixBench（套件需 Perl）。解压一次后运行 `benchmarks/<项目>/run.sh` |
 | 脚本测试 | `benchmarks-scripts.tar.gz` | 各架构共用，包含 Octane、Node.js Benchmark、JetStream 3 子项、pybench 和 PyPerformance 子项 |
 
 各包的清单、版本信息和许可证分别保存在 `manifests/<包名>/` 和 `licenses/<包名>/`。原生测试另在各自的项目目录中保留说明、许可和校验清单。`tools` 与 `libs` 来自同一次构建，使用开发库时可指定 `-I<解压目录>/usr/include -L<解压目录>/usr/lib`。

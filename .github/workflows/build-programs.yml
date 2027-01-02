@@ -357,7 +357,7 @@ jobs:
             | 运行时 | `python-<target>.tar.gz` | 静态 CPython、标准库和开发头文件 |
             | 运行时 | `python-dynamic-<target>.tar.gz` | 支持原生扩展，自带 glibc 和加载器 |
             | 运行时 | `js-<target>.tar.gz` | Node.js、JSC，部分架构含 d8 |
-            | 原生测试 | `benchmarks-<target>.tar.gz` | x86_64、AArch64、RISC-V 64 的静态测试，含 Redis 和 UnixBench（套件需 Perl）。直接运行 `benchmarks/<项目>/run.sh` |
+            | 原生测试 | `benchmarks-<target>.tar.gz` | x86_64、AArch64、RISC-V 64 的静态测试，含 SQLite、STREAM、hackbench、IOzone、Netperf、fio、Redis 和 UnixBench（套件需 Perl）。直接运行 `benchmarks/<项目>/run.sh` |
             | 脚本测试 | `benchmarks-scripts.tar.gz` | 架构无关，复用上面的运行时，含 Octane、Node.js、JetStream 3 子项、pybench 和 PyPerformance 子项 |
 
             ### 脚本测试

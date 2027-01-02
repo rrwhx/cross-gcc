@@ -5,14 +5,18 @@ coremark
 coremark-pro
 dhrystone
 fftw-bench
+fio
 git
 glibc-bench
+hackbench
+iozone
 isa-l-bench
 linpack
 lmbench
 lzbench
 multichase
 multiload
+netperf
 npb
 openblas-bench
 openssl-speed
@@ -20,6 +24,8 @@ redis
 simdjson
 sonic-cpp
 spinlock
+sqlite-bench
+stream
 sysbench
 unixbench
 whetstone

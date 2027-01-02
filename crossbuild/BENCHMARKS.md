@@ -15,6 +15,12 @@ sha256sum -c SHA256SUMS.txt
 
 | 包 | 示例或说明 |
 |---|---|
+| sqlite-bench | SQLite 上游 `speedtest1`，默认在内存中运行 `main` 测试集。可用 `./run.sh --memdb --size 50 --testset main` 增大规模 |
+| stream | 单线程 STREAM，执行 Copy、Scale、Add、Triad 并校验结果。默认数组占约 229 MiB |
+| hackbench | 默认 `-T -g 2 -f 10 -l 1000` 在线程间通过套接字通信。可用 `./run.sh -P -p -g 2 -f 10 -l 1000` 测进程和管道 |
+| iozone | 默认在当前文件系统上用 32 MiB 文件和 4 KiB 记录测顺序读写、重读重写和随机读写 |
+| fio | 默认用 32 MiB 文件依次测 1 MiB 顺序写、顺序读和 4 KiB 随机混合读写（70% 读）。完整工具仍在 `tools` 包 |
+| netperf | 默认启动临时回环服务端，测试 1 秒 TCP 请求响应。`./run.sh -t TCP_STREAM -l 5` 测吞吐量，远程测试直接使用 `usr/bin/netperf` 和 `usr/bin/netserver` |
 | multichase | `./run.sh -m 4m -s 64 -n 2` 指针追踪 |
 | multiload | `./run.sh -t 2 -m 32m -n 2 -l memcpy-libc` 内存带宽 |
 | lmbench | `./run.sh lat_mem_rd 64 64 4096`，仅收录本地测试，去掉 RPC 声明 |
@@ -34,6 +40,8 @@ sha256sum -c SHA256SUMS.txt
 | openssl-speed | `./run.sh -seconds 1 -bytes 1024 -evp sha256`，参数传给 `openssl speed` |
 | isa-l-bench | `./run.sh erasure_code_perf -k 4 -p 2 -e 1 -s 64K`，也可执行 `./run.sh crc32_ieee_perf` |
 | glibc-bench | 默认 `bench-strlen`，可用 `./run.sh bench-memcpy > memcpy.json` 记录上游输出 |
+
+fio 和 IOzone 默认仅在当前目录创建临时测试文件，测试后清理。短测使用缓冲 I/O，结果会受页缓存影响。传入参数时由上游程序决定文件处理方式。SQLite 的 `speedtest1` 会删除指定的数据库文件，请只使用 `--memdb` 或全新的测试路径。STREAM 固定使用上游默认参数，发布分数前请确认数组大小满足[上游运行规则](https://www.cs.virginia.edu/stream/ref.html)。
 
 [UnixBench](https://github.com/kdlucas/byte-unixbench) 包含非图形套件、输入文件和上游 Perl 计分脚本。请在可写目录解压，运行需要 Perl、`/bin/sh` 和常用系统命令（如 `sort`、`od`、`grep`、`tee`）。额外的 `C`、`dc` 测试分别需要 GCC、dc。成绩保存在 `usr/libexec/unixbench/results/`，可通过 `UB_RESULTDIR` 指定其他目录。没有 Perl 时可单独运行 `usr/libexec/unixbench/bin/dhry2reg 2` 等静态程序。
 

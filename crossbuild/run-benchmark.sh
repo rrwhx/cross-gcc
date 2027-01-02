@@ -23,6 +23,25 @@ case "$name" in
     dhrystone)  [ "$#" -gt 0 ] || set -- 2 ;;
     multichase) [ "$#" -gt 0 ] || set -- -m 4m -s 64 -n 2 ;;
     multiload)  [ "$#" -gt 0 ] || set -- -m 4m -t 1 -n 1 -l memcpy-libc ;;
+    sqlite-bench) [ "$#" -gt 0 ] || set -- --memdb --size 5 --testset main ;;
+    hackbench)    [ "$#" -gt 0 ] || set -- -T -g 2 -f 10 -l 1000 ;;
+    fio|iozone)
+        if [ "$#" -eq 0 ]; then
+            # 测当前文件系统。默认只写本次创建的文件，显式参数直接交给上游。
+            tmp=$(mktemp -d "./$name.XXXXXXXX")
+            trap 'rm -f "$tmp/data" && rmdir "$tmp"' EXIT
+            trap 'exit 1' HUP INT TERM
+            if [ "$name" = fio ]; then
+                set -- --name=global --filename="$tmp/data" --size=32M --ioengine=psync --eta=never \
+                    --name=seqwrite --rw=write --bs=1M \
+                    --name=seqread --rw=read --bs=1M --stonewall \
+                    --name=randrw --rw=randrw --bs=4k --rwmixread=70 --stonewall
+            else
+                set -- -i 0 -i 1 -i 2 -s 32m -r 4k -f "$tmp/data"
+            fi
+            "$dir/usr/bin/$name" "$@"
+            exit
+        fi ;;
     unixbench)  [ "$#" -gt 0 ] || set -- -c 1 -i 1 -b pipe ;;
     sysbench)   [ "$#" -gt 0 ] || set -- --test=memory --memory-total-size=16M run ;;
     circustent) [ "$#" -gt 0 ] || set -- -b RAND_ADD -m 1048576 -p 2 -i 1000 ;;

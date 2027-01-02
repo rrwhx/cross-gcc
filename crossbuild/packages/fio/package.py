@@ -2,7 +2,8 @@ def recipe(PackageDef):
     return PackageDef(
         products=("fio",),
         name="fio",
-        version="master",
+        version="3.43",
+        git_ref="d2dcd7e053d1902d2420f151c83990e6acdd9f8c",
         description="灵活的 I/O 压测工具",
         git_url="https://github.com/axboe/fio.git",
         build_system="autotools",
