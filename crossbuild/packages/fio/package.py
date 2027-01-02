@@ -16,7 +16,7 @@ def recipe(PackageDef):
         static_args=["--build-static"],
         static_link_exe=False,
         supports_shared=False,
-        # 交叉环境下这两个依赖基本不可能满足
-        configure_args=["--disable-tcmalloc", "--disable-rdma"],
+        # x86 交叉 GCC 也接受 -march=native，发行包应使用目标工具链的默认指令集。
+        configure_args=["--disable-native", "--disable-tcmalloc", "--disable-rdma"],
         release_default=True,
     )
